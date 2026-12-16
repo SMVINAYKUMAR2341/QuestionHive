@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+data/
+temp/
+logs/
+uploads/
+outputs/
+Screenshots/
+screenshots_qa/
+backup_original_src/
+.tmp/
+*.db

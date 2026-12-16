@@ -1,0 +1,35 @@
+Local verification in Linux, Chromium 131
+- Opened the existing 22-row paper, 5 modules, 100 attempted marks.
+- Changed one option to 7+8+6. Detected 21 vs 20 and 101 vs 100.
+- Restored 7+8+5. Correctly returned 100 marks.
+- Uploaded the second sample layout. Detected 20 rows, 70 attempted marks.
+- Created an example course through the browser, opened workflow pages,
+  switched preview tabs and editor panels, saved and downloaded a ZIP.
+- Verified one rendered equation and a correct manually entered marking sum.
+- Captured 1366x768 and 1920x1080 screens using test edits. Pending
+  questions still display the original PDF text in these views.
+- Checked printed OCR, PDF and Word reading copies, Word placeholders.
+  Backend smoke tests used controlled responses for the local model.
+- Ran the included unit tests for timetable noise and marks logic.
+Not verified here: Windows launcher, NVIDIA device, live Ollama inference,
+LibreOffice preview, handwriting, arbitrary templates, full DBMS course,
+large-scale usage or academic correctness. This is a local review build.
+
+Repair build tests
+- 6 local checks passed: python -m unittest test_rules test_repair
+- Ran two-resolution OCR against SCH_BCS403_clean.pdf. Found 22 proposed
+  subparts from the first two pages, 5 modules and 100 attempted marks.
+  Later answer-key pages did not contribute questions.
+- Chromium + FastAPI: indexed the actual scanned answer-key page 4.
+  Used a short reconstructed Module 1 syllabus containing the pasted
+  noise lines, Introduction to Databases and Database Management System.
+  The original full DBMS syllabus, notes and mapping file were unavailable.
+- Generate paper in extractive mode created a 2-mark short-answer item
+  from that page. The generated question was:
+  Explain the term “Database Management System” in your own words.
+  Source evidence described defining, constructing, manipulating and
+  sharing databases. One 2-mark answer step was returned.
+- Re-analysis kept an edited question. Unrecognized PDF showed zero
+  questions until explicit fresh layout confirmation.
+- No live Ollama or GPU was available. Semantic embeddings, generated
+  full-length DBMS assessment and actual outcome file remain unverified.

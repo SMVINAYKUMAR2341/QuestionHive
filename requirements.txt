@@ -1,0 +1,9 @@
+pymupdf==1.26.6
+python-docx>=1.1,<2
+numpy>=1.26,<3
+scikit-learn>=1.5,<2
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+python-multipart>=0.0.20,<1
+opencv-python-headless>=4.9
+pdfplumber>=0.11

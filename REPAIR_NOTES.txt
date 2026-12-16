@@ -1,0 +1,36 @@
+Question Hive • RAG repair build
+See READ_FIRST.txt before upgrading. Preserve your old project and its
+D-drive environment. Test in a separate folder with a copy of data.
+No model, local coursework, tests' private documents or database included.
+
+Open saved course > Syllabus > Re-analyze Documents. This saves current
+edits first, then reads stored syllabus and outcomes, repairs unassigned
+topics, checks previously rejected layouts and clears the retrieval cache.
+It keeps the textbook index. A pre-repair JSON snapshot is stored in the
+project folder. Keep a full backup. Older projects have no reliable history
+of who edited each field. Non-syllabus labels on unanswered, unmarked rows
+can be replaced. Reviewed module text and question drafts take priority.
+Pick a topic from a module's searchable suggestions. Matching uses Unicode
+normalization, punctuation, order independent terms and, if available, local
+Ollama embeddings. A locally installed model with embed in its name is
+preferred. Ambiguous or unsupported matches stop generation. Similarity
+cutoffs are heuristic. Check the mapped topic and source evidence.
+Matrix links come only from structured tables with labelled columns.
+Scanned or ambiguous outcome matrices need manual review. See original
+files for missing cells. Do not approve unverified mappings.
+
+An unrecognized layout now waits at Template for a decision. A scanned
+exam can be reviewed beside the proposed rows. Check OCR omissions and
+repeated or stray rows. Detected parts from scans use editable A4, not
+pixel replacement. Existing papers retain authored rows. Unrecognized
+Word files can be opened from the review screen. Use DOCX placeholders
+for insertion. Complex mixed scans, multilingual, nested choices and
+partial digital templates need manual checks. Upload exam pages only
+where possible. Do not send a mixed question and answer PDF to students.
+
+Choose Generate paper to draft remaining non-figure questions, answers
+and step marks. Leave the existing Ollama model for normal drafting.
+Optional test mode: Settings > Ollama model > enter extractive. This uses
+a local deterministic short-answer generator, with exact reference phrases.
+It is not an LLM, does not grade difficulty and cannot answer arbitrary
+questions. Restore the prior model name after testing.

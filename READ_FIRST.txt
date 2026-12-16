@@ -1,0 +1,55 @@
+QUESTION HIVE   |   EXAM STUDIO
+
+Windows  /  Upgrade from Question Hive Studio
+Close the old app. Back up your complete project first.
+Extract to a separate folder on D: such as D:\QuestionHive-Review.
+Keep your original installation intact. The ZIP contains no existing
+courses, passwords, models or Python environment. For testing with your
+previous courses copy the entire old data folder into the extracted folder
+while the old server is stopped. Use a copy, never share one live database.
+New draft fields are stored in the existing SQLite JSON records.
+
+If your IDE customized the local backend, compare app.py and layouts.py
+before merging. Keep your own launcher, paths, environment variables and
+Ollama configuration. The included Start.bat and Setup_AI.bat are unchanged
+from the basic package. They do not enforce D-only storage. If Ollama is
+already running with Qwen do not redownload it. To reuse an existing
+environment from D:\QuestionHive, in Command Prompt run
+cd /d D:\QuestionHive-Review
+D:\QuestionHive\.venv\Scripts\python.exe app.py
+Alternatively launch Start.bat with Python 3.12 installed. First install
+requires Internet. No new Python dependencies. Browse http://127.0.0.1:8765
+Use Ctrl+F5 after upgrading. HTML, fonts, icons and KaTeX are local.
+
+Create paper > Details. Enter desired marks and duration with units.
+Documents > upload syllabus, references and optional paper and outcomes.
+Review module splits. A source without module headings needs manual editing.
+Review the original PDF under Documents if recognition fails.
+Save a draft before changing papers. The profile is a local display name.
+GPU status reads nvidia-smi. It does not guarantee model offload.
+
+Questions > set choice groups, options and attempts. Use Properties to
+assign each part. For example put two compulsory 10-mark parts into
+group M1 option A and three parts worth 7,8,5 into M1 option B. Attempt
+one option for 20 marks. To choose 7 of 8 short questions give each its
+own option within a single group and set Attempt to 7. Check inferred
+groups before use. Keep related parts adjacent. Use short alphanumeric
+group and option names. A fresh paper can add parts after the selected
+row and remove them under Properties. Fixed templates use existing slots.
+Bulk generation skips existing questions and manual figure rows.
+Verify outcomes and evidence. No automatic correctness guarantee.
+
+Template preview uses the original supported PDF. Pending slots still show
+old questions. Edit detected text spans under Paper settings, including
+header/footer where found. Keep replacement fields short. Review all
+pages for missing slots, clipped text, unchanged instructions, USN boxes,
+diagrams and page numbering. Marks changed in unsupported source fields
+may not update. For Word use placeholders as described in README, and
+install LibreOffice for preview. Edit static Word content in Word.
+A4 is a separate flowing layout. It supports the logo, custom footer,
+USN, rich text, diagrams and LaTeX. Use Print / PDF in this mode with
+browser headers/footers off, A4, margins none. Check long equations and
+page breaks. The review ZIP includes plain reading copies, faculty data
+and supported template output. Keep this archive private.
+README.txt contains original setup notes. This guide supersedes its UI steps.
+Rule tests: python test_rules.py
