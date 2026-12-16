@@ -8,34 +8,66 @@ function mcqParts(r){
 }
 function mcqReady(r){
   const {stem,options,correct}=mcqParts(r)
-  return stem.trim()&&correct>=0&&options.every(Boolean)&&new Set(options.map(x=>x.toLowerCase())).size===4
+  return stem.trim()&&r.steps?.length===1&&correct>=0&&options.every(Boolean)&&new Set(options.map(x=>x.toLowerCase())).size===4
 }
-function mcqEditor(r){
+function mcqEditor(r,pick){
   const {stem,options,correct}=mcqParts(r)
   return `<fieldset class="stack choices" ${r.locked||r.status==='validated'||s.job?.running?'disabled':''}>
     <legend>Multiple choice</legend>
+    ${mcqContextWarning(r)}
+    <label>Question style${pick(['Direct','Conceptual','Situation-based','Application-based'].map(x=>[x,x]),r.mcq_style||'Direct',"row().mcq_style=this.value;row().status='review';dirty(['rows']);renderLeft()")}</label>
+    <small>Selecting Hard sets at least Bloom L4 and uses competing requirements. Generate to apply style and difficulty.</small>
     <label>Question stem<textarea id=stem oninput="editChoices()">${esc(stem)}</textarea></label>
     <small>Choose the correct answer for the faculty key.</small>
     ${options.map((x,i)=>`<div class=row><input type=radio name=correct aria-label="Correct answer ${'ABCD'[i]}" ${correct===i?'checked':''} onchange="editChoices()"><b>${'ABCD'[i]}</b><input class=choice aria-label="Option ${'ABCD'[i]}" value="${esc(x)}" oninput="editChoices()"></div>`).join('')}
+    <div class=row>${btn('Shuffle options','shuffleMCQ()','shuffle','',mcqReady(r)?'':'disabled')}${btn('Regenerate options','replaceOptions()','refresh-cw')}</div>
+    <label>Faculty explanation<textarea id=mcqWhy oninput="editChoices(true)">${esc(r.steps?.[0]?.explanation||r.mcqEvidence?.explanation||'')}</textarea></label>
     <div id=choiceStatus role=status>${choiceStatus(r)}</div></fieldset>`
 }
 function choiceStatus(r){
   return mcqReady(r)?'Correct answer · '+esc(r.steps[0].answer):'Generate an MCQ or fill four different options and select the correct one.'
 }
-function editChoices(){
+function shuffleMCQ(){
+  if(!permitted())return
+  const r=row(),{stem,options,correct}=mcqParts(r)
+  if(!mcqReady(r))return toast('Complete the choices and select the key first.')
+  const order=[0,1,2,3]
+  for(let i=3;i>0;i--){
+    const j=Math.floor(Math.random()*(i+1))
+    ;[order[i],order[j]]=[order[j],order[i]]
+  }
+  if(order.every((v,i)=>v===i))order.push(order.shift())
+  const choices=order.map((v,i)=>'ABCD'[i]+') '+options[v])
+  r.question=[stem,...choices].join('\n')
+  r.steps[0].answer=choices[order.indexOf(correct)]
+  r.rich='';r.edited=true;r.status='review'
+  dirty(['rows']);renderLeft();drawPreview()
+}
+async function replaceOptions(){
+  if(!permitted()||!mcqParts(row()).stem.trim())return toast('Enter an MCQ stem first.')
+  if(confirm('Keep this question and generate new options, key and explanation?'))await generate('rows',[cur],false,true,true)
+}
+function editChoices(whyOnly=false){
+  if(!permitted())return
   const r=row(),options=[...document.querySelectorAll('#left .choice')].map(el=>el.value.trim())
   const index=[...document.querySelectorAll('#left [name=correct]')].findIndex(x=>x.checked)
   const labeled=options.map((x,i)=>'ABCD'[i]+') '+x)
   r.question=[$('stem').value.trim(),...labeled].join('\n')
   r.rich='';r.edited=true;r.status='review'
-  r.steps=index<0?[]:[{answer:labeled[index],marks:r.marks,quote:'',source:''}]
+  const old=r.steps?.[0]||r.mcqEvidence||{}
+  if(!whyOnly && old.answer && old.answer!==labeled[index])$('mcqWhy').value=''
+  const next={...old,answer:labeled[index]||'',marks:r.marks,explanation:$('mcqWhy').value,support:0}
+  if(index<0){r.mcqEvidence=next;r.steps=[]}
+  else {r.steps=[next];delete r.mcqEvidence}
+  if(old.source)r.issues=[...new Set([...(r.issues||[]),'Check retained textbook evidence against the edited MCQ.'])]
+  document.querySelector('#left .choices button').disabled=!mcqReady(r)
   delete r.answerDiagram
   $('choiceStatus').innerHTML=choiceStatus(r)
   dirty(['rows']);drawPreview()
 }
 function questionOptions(r){
   const disabled=r.locked||r.status==='validated'||s.job?.running?'disabled':''
-  const scenario=r.qtype==='Situation-based'
+  const scenario=r.qtype==='Situation-based'||(r.qtype==='MCQ'&&r.mcq_style==='Situation-based')
   return `<div class=row>${btn('Increase difficulty',"rewriteSlot('harder')",'trending-up','',disabled||(r.difficulty==='Hard'?'disabled':''))}
   ${btn('Situation-based',"rewriteSlot('scenario')",'briefcase','',disabled)}</div>
   ${scenario?`<label>Situation or constraints (optional)<textarea maxlength=500 placeholder="A retailer must handle a holiday sales spike…" ${disabled} oninput="row().scenario=this.value;dirty(['rows'])">${esc(r.scenario)}</textarea></label>`:''}
@@ -58,6 +90,7 @@ function setDifficulty(level){
   if(!permitted())return
   const r=row()
   r.difficulty=level;r.difficulty_manual=true
+  if(r.qtype==='MCQ'&&level==='Hard'&&(!r.bl||['L1','L2','L3'].includes(r.bl)))r.bl='L4'
   if(r.question)r.status='review'
   dirty(['rows']);renderLeft()
 }
@@ -65,15 +98,20 @@ async function rewriteSlot(action){
   if(!permitted())return
   const r=row()
   const level=action==='harder'?(r.difficulty==='Easy'?'Medium':'Hard'):r.difficulty||'Medium'
-  const kind=action==='scenario'?'Situation-based':r.qtype||'Theory'
+  const kind=action==='scenario'&&r.qtype!=='MCQ'?'Situation-based':r.qtype||'Theory'
   if(action==='scenario'){
     const text=prompt('Optional situation or constraints. Leave blank for Qwen to create a situation.',r.scenario||'')
     if(text===null)return
     if(!confirm('Generate a situation-based question and replace the current question and answer?'))return
     r.scenario=text.slice(0,500)
+    if(kind==='MCQ'){
+      r.mcq_style='Situation-based'
+      if(!r.bl||['L1','L2'].includes(r.bl))r.bl='L3'
+    }
     changeKind(kind)
   }else{
-    if(!confirm('Generate a '+level+' '+kind+' and replace the current question and answer?'))return
+    const target=kind==='MCQ'&&level==='Hard'?' at Bloom L4 or higher':''
+    if(!confirm('Generate a '+level+' '+kind+target+' and replace the current question and answer?'))return
     setDifficulty(level)
   }
   await generate('rows',[cur],false,true)
@@ -177,4 +215,16 @@ function cropAnswer(){
   choice.onchange=number.oninput=reset
   $('showPage').onclick=show
   show()
+}
+
+function mcqContextWarning(r){
+  const subject=s.paper.subject||'', title=s.title||''
+  const terms=x=>x.toLowerCase().match(/[a-z]{3,}/g)||[]
+  const syllabus=terms(Object.values(s.mods||{}).join(' '))
+  const topic=terms(r.topic||'')
+  const warnings=[]
+  if(subject && /^[A-Z]{3,10}$/.test(title.trim()) && !terms(subject).includes(title.trim().toLowerCase()) && !syllabus.includes(title.trim().toLowerCase()) && !terms(subject).map(x=>x[0]).join('').includes(title.trim().toLowerCase()))
+    warnings.push('Check paper title “'+title+'” against subject “'+subject+'”.')
+  if(topic.length&&syllabus.length&&!topic.some(t=>syllabus.includes(t)))warnings.push('Topic has no matching syllabus terms. Check the selected module.')
+  return warnings.length?'<div class="note warn">'+esc(warnings.join(' '))+'</div>':''
 }

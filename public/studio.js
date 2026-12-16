@@ -673,18 +673,19 @@ function genButtons() {
   return languageButton() + btn('Generate Entire Paper', "generate('all')", 'sparkles', 'blue') + (failed ? btn(`Retry ${failed} failed`, "generate('failed')", 'rotate-ccw') : '') + (j && !j.running ? btn('Generation log', 'showJobLog()', 'list') : '')
 }
 function showJobLog() { modal(`<h2>Generation log</h2><pre style="white-space:pre-wrap;font-size:11.5px">${esc((s.job?.log || []).join('\n'))}</pre>${btn('Close', 'closeModal()')}`) }
-async function generate(mode, rows, answerOnly = false, replaceEdited = false) {
+async function generate(mode, rows, answerOnly = false, replaceEdited = false, optionsOnly = false) {
   if (!s.template?.confirmed) return toast('Confirm the paper structure in the Template or Pattern step first.')
   const a = audit()
   if (mode === 'all' && a.issues.length && !confirm('The mark structure has issues:\n' + a.issues.join('\n') + '\n\nGenerate anyway?')) return
   await flush()
+  if(pending.size)return toast('Save the question settings before generating.')
   if (mode==='all') {
     const pre = await api(projectPath('generation/preflight'))
     if (!pre.passages) return toast('No indexed textbook passages. Check Documents.')
     if (pre.academic.length && !confirm(pre.academic.map(x=>x.message).join('\n')+'\nContinue with eligible slots?'))return readiness()
     if (pre.weak.length && !confirm('Missing or weak coverage for '+pre.weak.join(', ')+'. Continue?')) return
   }
-  try { s.job = await api(`/api/p/${s.id}/generate`, { mode, rows, answer_only: answerOnly, replace_edited: replaceEdited }) } catch (e) { return toast(e.message) }
+  try { s.job = await api(`/api/p/${s.id}/generate`, { mode, rows, answer_only: answerOnly, replace_edited: replaceEdited, options_only: optionsOnly }) } catch (e) { return toast(e.message) }
   for (const i of s.job.pending) s.rows[i].status = 'queued'
   renderProject(); watchJob()
 }
@@ -781,7 +782,7 @@ function questionTab(r) {
    ${(r.issues || []).length && r.status !== 'validated' ? `<div class="note warn">${r.issues.map(esc).join('<br>')}</div>` : ''}
    <label>Syllabus topic<input list=toplist value="${esc(r.topic)}" placeholder="Search topics in module ${esc(r.module)}" onchange="row().topic=this.value;row().manual_topic=true;dirty(['rows'])"><datalist id=toplist>${tops.map(t => `<option value="${esc(t)}">`).join('')}</datalist></label>
    <div class="grid g4">${field('Marks', r.marks, "setMarks(+this.value)", 'number', 'min=1')}<label>Bloom level${pick([['', '-'], ...['L1', 'L2', 'L3', 'L4', 'L5', 'L6'].map(x => [x, x])], r.bl, "row().bl=this.value;dirty(['rows']);drawPreview()")}</label><label>Difficulty${pick([['', '-'], ['Easy', 'Easy'], ['Medium', 'Medium'], ['Hard', 'Hard']], r.difficulty, "setDifficulty(this.value)")}</label><label>Type${pick(types.map(x => [x, x]), r.qtype, "changeKind(this.value)")}</label></div>
-   ${questionOptions(r)}${r.qtype==='MCQ'?mcqEditor(r):`<label>Question</label><div class=rte><div class=tb>${['bold', 'italic', 'underline', 'superscript', 'subscript'].map(c => btn('', `fmt('${c}')`, c, '', `title="${c}"`)).join('')}${btn('', "fmt('insertOrderedList')", 'list-ordered', '', 'title="Numbered list"')}</div><div contenteditable=true id=qed oninput="readQ()" onpaste="paste(event)"></div></div>`}
+   ${questionOptions(r)}${r.qtype==='MCQ'?mcqEditor(r,pick):`<label>Question</label><div class=rte><div class=tb>${['bold', 'italic', 'underline', 'superscript', 'subscript'].map(c => btn('', `fmt('${c}')`, c, '', `title="${c}"`)).join('')}${btn('', "fmt('insertOrderedList')", 'list-ordered', '', 'title="Numbered list"')}</div><div contenteditable=true id=qed oninput="readQ()" onpaste="paste(event)"></div></div>`}
    <label>Formula (LaTeX)<input value="${esc(r.formula)}" placeholder="e.g. \\pi_{Sname}(\\sigma_{Rating>7}(SAILOR))" oninput="row().formula=this.value;dirty(['rows']);$('fx').innerHTML=tex(this.value);drawPreview()"></label><div id=fx>${tex(r.formula)}</div>
    <label>Student paper diagram (PNG/JPEG)<input type=file accept="image/png,image/jpeg" onchange="loadFig(this)"></label>${r.image ? `<div class=row><img src="${r.image}" style="max-height:80px;border:1px solid #ddd">${btn('Remove diagram', "row().image='';dirty(['rows']);renderLeft();drawPreview()", 'trash-2')}</div>` : ''}
    <div class=row>${btn(r.question ? 'Regenerate question' : 'Generate question', 'genOne(false)', 'sparkles', 'blue', busy || s.job?.running ? 'disabled' : '')}${btn('Generate answer for this question', 'genOne(true)', 'wand-2', '', r.qtype==='MCQ'||busy || s.job?.running || !r.question ? 'disabled' : '')}${btn('Mark validated', 'validateRow()', 'check-check', '', !r.question ? 'disabled' : '')}</div>
@@ -790,7 +791,7 @@ function questionTab(r) {
 }
 function tex(t) { if (!t) return ''; try { return katex.renderToString(t, { throwOnError: true }) } catch (e) { return `<small class=muted>Formula error: ${esc(e.message)}</small>` } }
 function selectRow(i) { if (i < 0 || i >= s.rows.length) return; cur = i; if (tab > 4 || tab < 2) tab = 2; renderLeft(); drawPreview(true) }
-function setMarks(v) { const r = row(); if (!Number.isInteger(v) || v < 1) return; r.marks = v; if (r.steps?.length) r.status = 'review'; dirty(['rows']); drawPreview() }
+function setMarks(v) { const r = row(); if (!Number.isInteger(v) || v < 1) return; r.marks = v; if(r.qtype==="MCQ"&&r.steps?.length===1)r.steps[0].marks=v; if (r.steps?.length) r.status = 'review'; dirty(['rows']); drawPreview() }
 function fmt(c) { $('qed').focus(); document.execCommand(c); readQ() }
 function paste(ev) { ev.preventDefault(); document.execCommand('insertText', false, ev.clipboardData.getData('text/plain')) }
 function readQ() { const r = row(); r.question = $('qed').innerText.trim(); r.rich = $('qed').innerHTML; r.edited = true; if (r.status === 'pending' && r.question) r.status = 'review'; dirty(['rows']); drawPreview() }
@@ -816,6 +817,10 @@ function validateRow() {
   r.status = 'validated'; r.issues = []; dirty(['rows']); renderLeft(); toast(r.label + ' validated.')
 }
 function schemeTab(r) {
+  if(r.qtype==='MCQ')return `<div class=stack><h2>${esc(r.label)} · ${esc(r.marks)} marks</h2>
+    <div style="white-space:pre-wrap">${esc(r.question)}</div><strong>${choiceStatus(r)}</strong>
+    <div>${esc(r.steps?.[0]?.explanation||'')}</div>${sourceLine(r.steps?.[0]||{})}
+    ${btn('Edit choices and answer','openEditorTab(2)')}</div>`
   const st = r.steps ||= []
   const sum = st.reduce((a, x) => a + (+x.marks || 0), 0)
   return `<div class=stack><div class="row between"><h2>${esc(r.label)} · marking scheme</h2>${st.length ? `<span class="badge ${sum === r.marks ? 'b-ok' : 'b-warn'}">${sum} / ${r.marks} marks</span>` : '<span class=badge>No steps yet</span>'}</div>
@@ -944,7 +949,7 @@ function blocks() {
       const or = (view === 0 || (view===1 && s.paper.translate_key)) && ({gu:'અથવા',hi:'अथवा'})[languageCode()]
       pre += `<tr class=or><td colspan=${3+academicColumns().length}>${or ? or + (s.paper.language.endsWith('-en') ? ' / OR' : '') : 'OR'}</td></tr>`
     }
-    const ans = v === 'key' ? (r.steps || []).map((x, k) => `<div class=step>${k + 1}. ${paperText(x,'answer',esc(x.answer))} ${x.formula ? tex(x.formula) : ''} <b>[${x.marks}]</b>${sourceLine(x)}</div>`).join('') || '<div class="step pending">Answer pending</div>' : ''
+    const ans = v === 'key' ? (r.steps || []).map((x, k) => `<div class=step>${r.qtype==='MCQ'?'Correct answer:':(k+1)+'.'} ${paperText(x,'answer',esc(x.answer))} ${x.formula ? tex(x.formula) : ''} <b>[${x.marks}]</b>${r.qtype==='MCQ'&&x.explanation?'<div>'+esc(x.explanation)+'</div>':''}${sourceLine(x)}</div>`).join('') || '<div class="step pending">Answer pending</div>' : ''
     out.push({ tr: pre + `<tr class="q ${i === cur ? 'cur' : ''}" data-i=${i}><td>${r.q !== pq ? esc(s.layout.prefix??'Q.') + esc(r.q) : ''}</td><td class=c>${r.part ? esc(r.part) + '.' : ''}</td><td>${qtext(r)}${ans}${v==='key'?keyFigure(r):''}</td>${academicColumns().map(x=>'<td class=c>'+esc(x[2](r))+'</td>').join('')}</tr>` })
     pm = r.module; pq = r.q
   })

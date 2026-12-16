@@ -88,6 +88,48 @@ class AgentFlow(unittest.TestCase):
         self.assertIn('Hard',ai.call_args_list[0].args[0])
         self.assertEqual(result['question'],q['question'])
 
+    def test_hard_scenario_mcq_requires_independent_agreement(self):
+        self.row.update(qtype='MCQ', difficulty='Hard', mcq_style='Situation-based',
+                        scenario='A lab must isolate guest operating systems while sharing physical hardware.')
+        self.ctx['index'].reviewer=False
+        draft=dict(question='Which technique satisfies both requirements?',
+                   A='A: Virtualization',B='B: Replication',C='C: Encryption',D='D: Indexing',
+                   correct='A',quote=self.source,case='Ignore this replacement.')
+        reason='Virtualization isolates guest operating systems on shared hardware.'
+        replies=[dict(draft,B='A-D'),draft,dict(choice='X',reason='Ambiguous'),draft,dict(choice='A',reason=reason)]
+        with patch.object(generator.llm,'generate_json',side_effect=[(x,self.meta) for x in replies]) as calls:
+            result=generator.generate_slot(self.row,self.ctx)
+        self.assertEqual(calls.call_count,5)
+        self.assertTrue(result['question'].startswith(self.row['scenario']))
+        self.assertTrue(generator.valid_mcq(result))
+        step=result['steps'][0]
+        self.assertEqual(step['answer'],'A) Virtualization')
+        self.assertEqual(step['explanation'],reason)
+        self.assertEqual(step['source'],'Book - page 1')
+        self.assertEqual(step['marks'],2)
+
+    def test_options_only_preserves_stem_and_rejects_reshuffle(self):
+        stem='Which technology isolates guest operating systems on shared hardware?'
+        choices=['Virtualization','Encryption','Replication','Indexing']
+        self.row.update(qtype='MCQ',options_only=True,
+                        question=stem+''.join(f'\n{k}) {v}' for k,v in zip('ABCD',choices)))
+        self.ctx['index'].reviewer=False
+        draft=dict(options=choices[::-1],correct='D',quote=self.source)
+        replacement=dict(draft, options=['Compression','Caching','Indexing','Virtualization'])
+        replies=[draft,replacement,dict(choice='D',reason=self.source)]
+        with patch.object(generator.llm,'generate_json',side_effect=[(x,self.meta) for x in replies]):
+            result=generator.generate_slot(self.row,self.ctx)
+        self.assertEqual(result['question'].splitlines()[0],stem)
+        self.assertEqual(result['steps'][0]['answer'],'D) Virtualization')
+        self.assertTrue(generator.valid_mcq(result))
+        self.row.update(result)
+        replies=[dict(A='Replication',B='Encryption',C='Caching'),dict(choice='D',reason=self.source)]
+        with patch.object(generator.llm,'generate_json',side_effect=[(x,self.meta) for x in replies]):
+            changed=generator.generate_slot(self.row,self.ctx)
+        self.assertEqual(changed['steps'][0]['answer'],'D) Virtualization')
+        self.assertEqual(changed['question'].splitlines()[0],stem)
+        self.assertIn('A) Replication',changed['question'])
+
     def test_mcq_key_and_protected_rewrite(self):
         r=self.row
         r.update(question='Choose one\nA) One\nB) Two\nC) Three\nD) Four',

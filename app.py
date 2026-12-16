@@ -26,7 +26,7 @@ log = logging.getLogger('qh')
 fitz.TOOLS.mupdf_display_errors(False)
 
 app = FastAPI(title='Question Hive')
-ALLOWED = {'127.0.0.1:8765', 'localhost:8765'}
+ALLOWED = {'127.0.0.1:8765', 'localhost:8765', '0.0.0.0:8765'}
 
 
 @contextmanager
@@ -440,7 +440,7 @@ def update(id: str, body: dict = Body(...)):
             if len(other)!=len(s['rows']):
                 raise ValueError('Set sizes differ. Keep the shared structure unchanged.')
             for src,dest in zip(s['rows'],other):
-                for key in ('marks','topic','module','bl','difficulty','difficulty_manual','qtype','scenario','group','option','co','po'):
+                for key in ('marks','topic','module','bl','difficulty','difficulty_manual','qtype','scenario','mcq_style','group','option','co','po'):
                     if key in src and src[key]!=dest.get(key):
                         dest[key]=src[key]
                         if dest.get('question'):
@@ -808,6 +808,7 @@ def run_job(id, indices, answer_only):
             v3.focus(s, target)
             r = s['rows'][i]
             answer_only = r.get('pending_task') == 'answer'
+            r['options_only']=job.get('options_only',False)
             label = r['label']
             job['log'].append(f'Set {target} · {label}')
             ctx['retry'] = lambda msg: job['log'].append(f'{label} · {msg}')
@@ -937,6 +938,9 @@ def start_generation(id, body):
     if not idx:
         raise ValueError('Nothing to generate: every non-figure slot already has a question. Use Regenerate on a single question.' if mode == 'all'
                          else 'No failed questions to retry.')
+    options_only=body.get('options_only') is True
+    if options_only and (mode!='rows' or len(idx)!=1 or answer_only or rows[idx[0]].get('qtype')!='MCQ' or not rows[idx[0]].get('question','').strip()):
+        raise ValueError('Select one MCQ with a stem to regenerate options.')
     st = llm.status()
     if not st['connected']:
         raise ValueError(st['error'] or 'Ollama is not running.')
@@ -950,7 +954,7 @@ def start_generation(id, body):
             raise ValueError('No usable syllabus topics found. Add topics in Syllabus or enter a topic for each question.')
         replace = mode=='rows' and len(idx)==1 and not answer_only and body.get('replace_edited') is True
         tasks = v3.prepare(s, mode, idx, answer_only,replace_edited=replace)
-    JOBS[id] = dict(running=True, active=s.get('active_set','A'), uid=uuid.uuid4().hex, tasks={f'{k}.{i}':'queued' for k,i in tasks},
+    JOBS[id] = dict(running=True, options_only=options_only, active=s.get('active_set','A'), uid=uuid.uuid4().hex, tasks={f'{k}.{i}':'queued' for k,i in tasks},
                     total=len(tasks), done=0, failed=0, pending=list(idx), current=None, stage='', log=[f'Model {st["model"]}'],
                     started=time.strftime('%H:%M:%S'), started_at=time.time(), mode=mode, model=st['model'])
     v3.checkpoint(db, id, JOBS[id])

@@ -140,6 +140,13 @@ def fingerprint(row):
     content = {k:row.get(k) for k in fields}
     if row.get('qtype')=='Situation-based':
         content['scenario']=row.get('scenario','')
+    if row.get('qtype')=='MCQ':
+        if row.get('mcq_style'):
+            content['style']=row['mcq_style']
+        if row.get('mcq_style')=='Situation-based':
+            content['scenario']=row.get('scenario','')
+        if any(x.get('explanation') for x in row.get('steps',[])):
+            content['explanations']=[x.get('explanation','') for x in row['steps']]
     content['steps'] = [[step.get(k) for k in ('answer','marks','quote','source','formula')] for step in row.get('steps',[])]
     return hashlib.sha256(json.dumps(content,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 

@@ -176,7 +176,11 @@ def question_table(doc, s, view):
             _image(cells[2].add_paragraph().add_run(), r['image'], 70)
         if view == 'key' and r.get('steps'):
             for k, st in enumerate(r['steps']):
-                _para(cells[2], f'{k + 1}. {languages.display(st,"answer",paper)}  [{st["marks"]}]', size=10)
+                if r.get('qtype')=='MCQ' and st.get('explanation'):
+                    _para(cells[2], 'Correct answer: '+languages.display(st,'answer',paper)+f'  [{st["marks"]}]', size=10)
+                    _para(cells[2], st['explanation'], size=10)
+                else:
+                    _para(cells[2], f'{k + 1}. {languages.display(st,"answer",paper)}  [{st["marks"]}]', size=10)
                 if st.get('source'):
                     _para(cells[2], 'Source · '+st['source'].split(' · ')[0], size=8, italic=True)
             figure=r.get('answerDiagram')

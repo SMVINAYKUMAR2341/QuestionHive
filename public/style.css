@@ -125,3 +125,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}
 #blueprint .tbl input[type=checkbox]{width:18px}
 #blueprint .tbl td:last-child{min-width:115px}
 #checks{color:var(--text-primary);font-weight:600}
+
+.choices .row:has(input[type=radio]:checked){background:color-mix(in srgb,#22c55e 14%,transparent);border-radius:8px;outline:1px solid #16a34a}
+.choices .choice{flex:1;min-width:0}
+.choices input[type=radio]{width:auto;accent-color:#15803d}
