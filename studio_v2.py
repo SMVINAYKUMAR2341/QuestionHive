@@ -6,6 +6,7 @@ from collections import Counter
 from copy import deepcopy
 from fastapi import Body
 import generator
+import examplan
 import marks
 import llm
 
@@ -69,7 +70,7 @@ def report(s):
             counts[r.get(field) or 'Unassigned'] += r['marks'] if field!='status' else 1
         stats[field]=dict(counts)
     topics={t for a in s['analysis'].values() for t in a.get('topics',[])}
-    used={r.get('topic') for r in rows}
+    used={r.get('topic') for r in rows if r.get('question')}
     warnings=[]
     prior=[('Previous paper',q) for q in s.get('past_lines',[]) if q]
     for name,other in s.get('other_sets',{}).items():
@@ -204,14 +205,27 @@ def register(api, host):
             errors.append('Confirm the paper structure.')
         if not ctx['index'].rows:
             errors.append('No indexed references.')
-        weak=[r['label'] for r in s['rows'] if not r.get('figure') and not r['question'] and
-              (not r.get('topic') or not ctx['index'].search(r['topic']+' '+r.get('original',''),r['module']))]
-        return dict(errors=errors,weak=weak,passages=len(ctx['index'].rows))
+        weak,academic=[],[]
+        for i,r in enumerate(s['rows']):
+            if r.get('figure') or r.get('locked') or r.get('status')=='validated':
+                continue
+            try:
+                spec=examplan.plan(s,r)
+                if not spec['outcomes']:
+                    academic.append(dict(index=i,message=r['label']+' has no CO statement. Faculty review required.'))
+            except ValueError as exc:
+                academic.append(dict(index=i,message=str(exc)))
+            if not r.get('topic') or not examplan.retrieve(ctx['index'],r['topic'],r['module']):
+                weak.append(r['label'])
+        return dict(errors=errors,academic=academic,weak=weak,passages=len(ctx['index'].rows))
 
     @api.post('/api/p/{id}/generation/resume')
     def resume(id:str):
         idle(id)
-        rows=host.load(id)['rows']
+        state=host.load(id)
+        rows=state['rows']
+        if any(r.get('pending_task') for rs in state.get('other_sets',{}).values() for r in rs) or len({r['pending_task'] for r in rows if r.get('pending_task')})>1:
+            return host.generate(id,dict(mode='resume'))
         task=next((r['pending_task'] for r in rows if r.get('pending_task')),None)
         if not task:
             return host.generate(id,dict(mode='all'))
@@ -243,7 +257,7 @@ def register(api, host):
                     for r in s['rows']:
                         r.update(question='',rich='',steps=[],refs=[],issues=[],status='pending',error='',translations={},rev=0,
                                  id=uuid.uuid4().hex[:10])
-                        for key in ('pending_task','gen'):
+                        for key in ('pending_task','gen','locked','edited','image','formula'):
                             r.pop(key,None)
                 s['active_set']=target
         host.JOBS.pop(id,None)

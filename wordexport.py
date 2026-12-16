@@ -65,7 +65,11 @@ def usn_boxes(container, layout, width, label=None):
 
 def identity(doc,s):
     layout=s['layout']
-    for key in ('seat','roll','registration'):
+    allowed=['Seat','Roll','Registration']
+    for name in dict.fromkeys((layout.get('identity_order') or [])+allowed):
+        if name not in allowed:
+            continue
+        key=name.lower()
         if layout.get(key):
             usn_boxes(doc,dict(show_usn=True,usn_boxes=key_count(layout[key]),id_label=key.title()+' No.'),160)
     for key,name in [('student_sign','Student'),('invigilator','Invigilator')]:
@@ -83,8 +87,8 @@ def header(doc, s, view='paper'):
     p, L = s['paper'], s['layout']
     al = ALIGN.get(L.get('align', 'center'), WD_ALIGN_PARAGRAPH.CENTER)
     if L.get('logo'):
-        para = doc.add_paragraph(); para.alignment = al
-        _image(para.add_run(), L['logo'], 60)
+        para = doc.add_paragraph(); para.alignment = ALIGN.get(L.get('logo_align'),WD_ALIGN_PARAGRAPH.CENTER)
+        _image(para.add_run(), L['logo'], max(8,min(80,float(L.get('logo_width') or 30))))
     identity(doc,s)
     if p.get('college'):
         _para(doc,p['college'],True,12,al)
@@ -106,6 +110,8 @@ def header(doc, s, view='paper'):
     tm.rows[0].cells[0].paragraphs[0].add_run('Time: ' + (p.get('duration') or '')).bold = True
     rr = tm.rows[0].cells[1].paragraphs[0]; rr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     rr.add_run('Max. Marks: ' + str(p.get('max_marks') or '')).bold = True
+    if p.get('version_label'):
+        _para(doc,p['version_label'],True,11,al)
     if p.get('instructions'):
         text = languages.display(p, 'instructions', p) if view == 'paper' or view=='key' and p.get('translate_key') else p['instructions']
         _para(doc, 'Note: ' + text, False, 10, None, True)
@@ -171,6 +177,11 @@ def question_table(doc, s, view):
         if view == 'key' and r.get('steps'):
             for k, st in enumerate(r['steps']):
                 _para(cells[2], f'{k + 1}. {languages.display(st,"answer",paper)}  [{st["marks"]}]', size=10)
+                if st.get('source'):
+                    _para(cells[2], 'Source · '+st['source'].split(' · ')[0], size=8, italic=True)
+            figure=r.get('answerDiagram')
+            if figure and _image(cells[2].add_paragraph().add_run(),figure['image'],figure.get('width',70)):
+                _para(cells[2],figure.get('caption',''),size=8,italic=True)
         for cell,key in zip(cells[3:],fields):
             cell.text = ', '.join(x['code'] for x in r.get('po',[]) if x['code'].startswith(key.upper())) if key in ('po','pso') else str(r.get(key,''))
         for c, w in zip(cells, widths):
@@ -182,7 +193,7 @@ def exam_sheet(doc, s, width):
     from docx.enum.text import WD_TAB_ALIGNMENT
     paper, layout = s['paper'], s['layout']
     art = s.get('template', {}).get('artwork', {})
-    center = WD_ALIGN_PARAGRAPH.CENTER
+    center = ALIGN.get(layout.get('align'),WD_ALIGN_PARAGRAPH.CENTER)
     def picture(src):
         _image(doc.add_paragraph().add_run(), src, width)
     def line(left, right='', bold=False):
@@ -197,8 +208,12 @@ def exam_sheet(doc, s, width):
     elif paper.get('code'):
         _para(doc, paper['code'], True, 12, center)
     if layout.get('logo'):
-        _image(doc.add_paragraph().add_run(), layout['logo'], 50)
-    for key in ('university', 'college', 'heading', 'subject','date'):
+        para=doc.add_paragraph()
+        para.alignment=ALIGN.get(layout.get('logo_align'),WD_ALIGN_PARAGRAPH.CENTER)
+        _image(para.add_run(), layout['logo'], max(8,min(80,float(layout.get('logo_width') or 30))))
+    for key in ('university', 'college', 'heading', 'subject','semester','date'):
+        if key=='semester' and paper.get(key) and paper[key] in (paper.get('heading') or ''):
+            continue
         if paper.get(key):
             _para(doc, paper[key], True, 12, center)
     usn_boxes(doc, layout, width)
@@ -212,11 +227,13 @@ def exam_sheet(doc, s, width):
     code = languages.target(paper)
     if paper.get('version_label'):
         _para(doc,paper['version_label'],True,11,center)
-    elif art.get('version') and not code:
+    elif paper.get('version_label') is None and art.get('version') and not code:
         _para(doc, 'ENGLISH VERSION', True, 11, center)
     totals = {g['group']: g for g in markcalc.audit(s)['groups']}
     prev = {}
     for r in s['rows']:
+        if prev and r.get('page_break'):
+            doc.add_page_break()
         if r.get('section') and r.get('section')!=prev.get('section'):
             _para(doc,languages.display(r,'section',paper),True,12,center)
         q = layout.get('prefix','Q-') + r['q'] + '.   ' if prev.get('q') != r['q'] else ''
@@ -235,11 +252,11 @@ def exam_sheet(doc, s, width):
                 text += ' / ' + en
             title = (title + '  ' + text).strip()
         if title and r.get('group') and prev.get('group') != r['group']:
-            line(q + title, totals[r['group']]['counted'], True).paragraph_format.keep_with_next = True
+            line(q + title, '' if layout.get('hide_marks') else totals[r['group']]['counted'], True).paragraph_format.keep_with_next = True
             q = ''
         part = r['part'] + ')  ' if r.get('part') else ''
         question = languages.display(r, 'question', paper) or '[Question pending]'
-        line(q + part + question, '' if title or r.get('prompt_title') else r['marks'])
+        line(q + part + question, '' if layout.get('hide_marks') or title or r.get('prompt_title') else r['marks'])
         if r.get('formula'):
             _para(doc, r['formula'], italic=True)
         if r.get('image'):
@@ -249,6 +266,8 @@ def exam_sheet(doc, s, width):
 
 def build(s, view='paper'):
     doc = Document()
+    if s.get('draft_export'):
+        doc.sections[0].header.paragraphs[0].add_run('DRAFT — faculty review').bold=True
     L = s['layout']
     sec = doc.sections[0]
     sec.page_width, sec.page_height = Mm(210), Mm(297)
@@ -316,9 +335,26 @@ def build(s, view='paper'):
                 _para(doc, src, True, 9)
                 _para(doc, txt[:1200], size=9)
     foot = L.get('footer') or ''
-    if foot or L.get('page_numbering'):
+    if foot or L.get('page_numbering') or L.get('continuation'):
         fp = sec.footer.paragraphs[0]
         fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        if L.get('continuation'):
+            def marker(kind):
+                node=OxmlElement('w:fldChar')
+                node.set(qn('w:fldCharType'),kind)
+                fp.add_run()._r.append(node)
+            def instruction(text):
+                node=OxmlElement('w:instrText')
+                node.set(qn('xml:space'),'preserve')
+                node.text=text
+                fp.add_run()._r.append(node)
+            marker('begin')
+            instruction(' IF ')
+            _field(fp,'PAGE')
+            instruction(' < ')
+            _field(fp,'NUMPAGES')
+            instruction(' "'+L['continuation'].replace('"','”')+'  " "" ')
+            marker('end')
         fp.add_run(foot + ('   ' if foot else ''))
         if L.get('page_numbering'):
             _page_field(fp, L['page_numbering'])

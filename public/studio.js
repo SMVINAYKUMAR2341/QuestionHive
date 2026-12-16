@@ -29,9 +29,13 @@ function modal(html) { $('modal').innerHTML = '<div>' + html + '</div>'; $('moda
 function closeModal() { $('modal').hidden = true; $('modal').innerHTML = '' }
 
 /* ------------------------------------------------------------ frame */
-function rail() {
-  const items = [['dashboard', 'Dashboard', 'layout-dashboard'], ['create', 'Create Question Paper', 'square-pen'], ['papers', 'My Question Papers', 'files'], ['outcomes-list', 'Outcome Mapping', 'network'], ['system', 'System Status', 'cpu']]
-  $('rail').innerHTML = `<div class=brand>${ico('layers-3')}<span>Question Hive</span></div><small>WORKSPACE</small>` + items.map(([k, t, i]) => btn('<span>' + t + '</span>', `go('${k}')`, i, (route === k || (route === 'project' && k === 'papers')) ? 'on' : '')).join('')
+function rail(){
+  const items=[['dashboard','Dashboard','layout-grid'],['create','Create Paper','square-pen'],['papers','My Papers','file'],['outcomes-list','Outcome Mapping','network'],['system','System Status','monitor']]
+  const dark=document.documentElement.dataset.theme==='dark'
+  $('rail').innerHTML=`<div class=brand>${ico('layers')}Question Hive</div><nav aria-label="Workspace">${items.map(([k,t,i])=>btn(t,`go('${k}')`,i,(route==='project'?'papers':route)===k?'on':'')).join('')}</nav>
+    <div class=tools>${btn('','switchTheme()',dark?'sun':'moon','','aria-label="Switch to '+(dark?'light':'dark')+' mode"')}<span title="Local workspace">${ico('user')}</span></div>`
+  $('top').hidden=route!=='project'
+  document.body.dataset.route=route
 }
 function pills() {
   const h = health
@@ -50,86 +54,223 @@ function topbar() {
   const crumb = route === 'project' && s ? `${esc(s.title)} <span class=muted>/ ${STEPS.find(x => x[0] === step)?.[1]}</span>` : { dashboard: 'Dashboard', create: 'Create Question Paper', papers: 'My Question Papers', 'outcomes-list': 'Outcome Mapping', system: 'System Status' }[route]
   $('top').innerHTML = `<div class=crumb>${crumb}</div><div class=spacer></div>${pills()}`
 }
-async function refreshHealth() { try { health = await api('/api/health') } catch (e) { health = { connected: false, error: 'Backend not reachable: ' + e.message, gpu: {} } } topbar(); if (route === 'system') renderSystem() }
-setInterval(refreshHealth, 10000)
-
-async function go(r) {
-  if (r === route && r !== 'project') return render()
+async function refreshHealth(){
+  try{health=await api('/api/health')}catch(e){health={connected:false,error:e.message}}
+  topbar()
+  if(route==='system' && !document.activeElement.matches('select'))renderSystem()
+  if($('gpuSummary')){ $('gpuSummary').innerHTML=gpuSummary(); $('localModel').innerHTML=modelSummary(); icons() }
+}
+setInterval(refreshHealth,10000)
+async function go(r){
+  if(r===route && r==='create')return
   await flush()
-  route = r; if (r !== 'project') { s = null; stopPoll() }
+  route=r
+  if(r!=='project'){s=null;stopPoll()}
   render()
 }
-function render() { rail(); topbar(); ({ dashboard: renderDash, create: renderCreate, papers: renderPapers, 'outcomes-list': renderPapers, system: renderSystem, project: renderProject })[route](); icons() }
-
-/* ---------------------------------------------------------- dashboard */
-async function renderDash() {
-  $('page').innerHTML = '<div class=loading></div>'
-  const ps = await api('/api/projects')
-  const card = (a, b, c) => `<div class=card><div class=row>${ico(c)}<p>${a}</p></div><div class=metric>${b}</div></div>`
-  $('page').innerHTML = `<div class="row between"><h1>Dashboard</h1>${btn('New question paper', "go('create')", 'plus', 'blue')}</div>
-  <div class="grid g4">${card('Question papers', ps.length, 'files')}${card('Questions drafted', ps.reduce((t, p) => t + p.done, 0), 'file-check')}${card('Indexed passages', ps.reduce((t, p) => t + p.chunks, 0), 'library')}${card('Local model', esc(health?.model || '-'), 'cpu')}</div>
-  ${paperTable(ps)}`
+function render(){rail();topbar();({dashboard:renderDash,create:renderCreate,papers:renderDash,'outcomes-list':renderDash,system:renderSystem,project:renderProject})[route]();icons()}
+const formatCount=n=>Number(n).toLocaleString('en-US')
+const pct=(a,b)=>b>0?Math.max(0,Math.min(100,100*a/b)):0
+function meter(v){
+  return `<div class=meter role=meter aria-label="Usage" aria-valuenow="${Math.round(v)}">${Array.from({length:10},(_,i)=>`<span><i style="width:${pct(v-i*10,10)}%"></i></span>`).join('')}</div>`
+}
+function gauge(v,caption=''){
+  return `<div class="dial ${caption?'memory':''}"><svg viewBox="0 0 220 125" aria-hidden=true><path d="M12 112a98 98 0 0 1 196 0"/><path d="M12 112a98 98 0 0 1 196 0" pathLength="100" style="stroke-dasharray:${v} 100;opacity:${v?1:0}"/></svg><div><strong>${Math.round(v)}%</strong>${caption}</div></div>`
+}
+function modelSummary(){
+  return `<div>Local Model<strong>${esc(health?.model||'—')}</strong></div><span class="badge ${health?.connected?'b-ok':''}">${health?.connected?'Running':health?'Offline':'Checking'}</span>`
+}
+function gpuSummary(){
+  const g=health?.gpu,v=pct(g?.used_mib,g?.total_mib)
+  return `<h2>System Status</h2><div class=row>${ico('memory-stick')}<div><b>${esc(g?.available?g.name.replace('NVIDIA GeForce ',''):health?'GPU unavailable':'Checking GPU')}</b><p>${g?.available?formatCount(g.used_mib)+' / '+formatCount(g.total_mib)+' MiB':''}</p></div><b class=push>${g?.available?Math.round(v)+'%':'—'}</b></div>${meter(v)}<div class=row>${ico('info')}${health?.loaded?.some(x=>x.name===health.model)?'Model loaded':'Model not loaded'}${btn('Setup Guide','setupGuide()','external-link','plain guide')}</div>`
+}
+async function renderDash(){
+  const current=route
+  $('page').innerHTML='<div class=loading></div>'
+  const ps=await api('/api/projects')
+  if(current!==route)return
+  const sum=k=>ps.reduce((t,p)=>t+p[k],0)
+  const card=(i,t,n)=>`<div class="card stat">${ico(i)}<div>${t}<strong>${formatCount(n)}</strong></div></div>`
+  $('page').innerHTML=`<div class="row between"><h1>${{dashboard:'Dashboard',papers:'My Question Papers','outcomes-list':'Outcome Mapping'}[current]}</h1>${btn('New Question Paper',"go('create')",'plus','blue')}</div>
+  ${current==='dashboard'?`<div class="grid g4 stats">${card('file','Papers',ps.length)}<div class='card stat'>${ico('file-check')}<div>Selected set · drafted<strong id=draftCount>—</strong></div></div>${card('layers','Indexed Passages',sum('chunks'))}<div class="card stat">${ico('cpu')}<div id=localModel>${modelSummary()}</div></div></div>
+  <div class="grid summaries"><section class=card><h2>Drafting Progress</h2><div class=row><select aria-label="Progress paper" id=progressPaper onchange="loadProgress()" style="flex:1">${ps.map(p=>`<option value="${p.id}" ${p.id===sessionStorage.lastPaper?'selected':''}>${esc(p.title)}</option>`).join('')}</select><select aria-label="Progress set" id=progressSet disabled></select></div><div id=progressBody aria-live=polite></div></section><section class=card id=gpuSummary>${gpuSummary()}</section></div>`:''}
+  <section class="card papers"><h2>Question Papers</h2><label class=search>${ico('search')}<input type=search aria-label="Search papers" placeholder="Search papers..." oninput="filterPapers(this.value)"></label>
+  <div class=overflow><table class=tbl><thead><tr>${['Title','Subject','Active parts','With text','Status',''].map(t=>`<th>${t}</th>`).join('')}</tr></thead><tbody>${ps.map(p=>`<tr><td><b>${esc(p.title)}</b></td><td>${esc(p.subject)} ${esc(p.code)}</td><td>${p.confirmed?p.rows:'Not confirmed'}</td><td>${p.done} / ${p.rows}</td><td><span class="badge ${p.failed?'b-bad':p.stage?.toLowerCase()==='ready'?'b-ok':''}">${p.failed?p.failed+' failed':p.stage?.toLowerCase()==='ready'?ico('check'):''}${p.failed?'':esc(p.stage?.replace(/^./,c=>c.toUpperCase()))}</span></td><td>${btn('Open',`openProject('${p.id}','${current==='outcomes-list'?'outcomes':''}')`,'arrow-up-right')}</td></tr>`).join('')}</tbody></table></div><p id=empty ${ps.length?'hidden':''}>${ps.length?'No matching papers.':'No papers yet.'}</p></section>`
   icons()
+  if(current==='dashboard')await loadProgress()
 }
-function paperTable(ps) {
-  return `<div class=card><h2>Question papers</h2>${ps.length ? `<table class=tbl><tr><th>Title</th><th>Subject</th><th>Structure</th><th>Drafted</th><th>Status</th><th></th></tr>${ps.map(p => `<tr><td><b>${esc(p.title)}</b></td><td>${esc(p.subject)} ${esc(p.code)}</td><td>${p.confirmed ? p.rows + ' parts' : '<span class="badge b-warn">Not confirmed</span>'}</td><td>${p.done} / ${p.rows}${p.failed ? ` <span class="badge b-bad">${p.failed} failed</span>` : ''}</td><td>${esc(p.stage)}</td><td>${btn('Open', `openProject('${p.id}','${route === 'outcomes-list' ? 'outcomes' : ''}')`, 'arrow-up-right')}</td></tr>`).join('')}</table>` : '<p>No papers yet. Create one to upload your syllabus, references and question paper template.</p>'}</div>`
+function draftStats(rows){
+  let failed=0,done=0,review=0
+  for(const r of rows){
+    if(r.status==='failed'){failed++;continue}
+    if(!r.question?.trim()||r.pending_task||['queued','retrieving','generating','answering','reviewing'].includes(r.status))continue
+    done++
+    if(r.status==='review')review++
+  }
+  return {total:rows.length,done,failed,review,remaining:rows.length-done-failed}
 }
-async function renderPapers() { $('page').innerHTML = '<div class=loading></div>'; const ps = await api('/api/projects'); $('page').innerHTML = `<div class="row between"><h1>${route === 'papers' ? 'My Question Papers' : 'Outcome Mapping'}</h1>${btn('New question paper', "go('create')", 'plus', 'blue')}</div>${paperTable(ps)}`; icons() }
-
-/* ------------------------------------------------------------- system */
-function renderSystem() {
-  const h = health || {}
-  const g = h.gpu || {}
-  const t = h.test
-  $('page').innerHTML = `<h1>System Status</h1><div class="grid">
-  <div class="card stack"><h2>Ollama</h2>
-   <div>${h.connected ? `<span class="badge b-ok">Connected</span> version ${esc(h.version)} at ${esc(h.host)}` : `<span class="badge b-bad">Offline</span> ${esc(h.error)}`}</div>
-   <div>Model directory (OLLAMA_MODELS): <b>${esc(h.ollama_models_dir || 'not set in this process')}</b></div>
-   <label>Selected model<select onchange="pickModel(this.value)">${(h.models || []).map(m => `<option ${m === h.model ? 'selected' : ''}>${esc(m)}</option>`).join('') || '<option>No models</option>'}</select></label>
-   <div>Loaded: ${(h.loaded || []).map(l => `<span class="badge ${l.gpu_percent >= 100 ? 'b-ok' : 'b-warn'}">${esc(l.name)} · ${l.vram_mib} / ${l.size_mib} MiB in VRAM · ${l.gpu_percent}% GPU</span>`).join(' ') || 'none (loads on first request)'}</div>
-   <div class="note ${t ? (t.ok ? 'ok' : 'bad') : ''}">${t ? (t.ok ? `Inference test passed at ${esc(t.at)}: "${esc(t.response)}" · ${t.ms} ms total · load ${t.load_ms} ms · ${t.tps} tokens/s · ${t.gpu_percent ?? '?'}% on GPU (${t.vram_mib ?? '?'} MiB)` : 'Inference test failed: ' + esc(t.error)) : (h.testing ? 'Inference test running...' : 'Not tested yet.')}</div>
-   ${btn('Run inference test', 'runTest()', 'play', 'blue', h.testing ? 'disabled' : '')}</div>
-  <div class="card stack"><h2>GPU</h2>${g.available ? `<div><b>${esc(g.name)}</b> · driver ${esc(g.driver)}</div><div>Memory ${g.used_mib} / ${g.total_mib} MiB</div><div class=bar><i style="width:${Math.round(100 * g.used_mib / g.total_mib)}%"></i></div><div>Utilisation ${g.util}%</div>` : `<div class="note bad">${esc(g.error || 'nvidia-smi unavailable')}</div>`}
-  <h2>OCR</h2><div>${h.tesseract?.found ? `<span class="badge b-ok">Tesseract found</span> ${esc(h.tesseract.path)}` : '<span class="badge b-bad">Tesseract not found</span> Scanned pages cannot be read.'}</div></div></div>`
+async function loadProgress(){
+  const id=$('progressPaper').value,body=$('progressBody'),picker=$('progressSet')
+  picker.disabled=true;picker.innerHTML=''
+  $('draftCount').textContent='—'
+  if(!id){body.textContent='Create a paper to see progress.';return}
+  body.textContent='Loading progress…'
+  try{
+    const project=await api('/api/p/'+id)
+    if(!body.isConnected||$('progressPaper').value!==id)return
+    sessionStorage.lastPaper=id
+    const active=project.active_set||'A',sets={...project.other_sets,[active]:project.rows||[]}
+    const keys=Object.keys(sets).sort()
+    picker.innerHTML=keys.map(k=>`<option value="${esc(k)}">Set ${esc(k)}</option>`).join('')
+    picker.value=active;picker.disabled=keys.length===1
+    picker.onchange=()=>{
+      const {total,done,failed,review,remaining}=draftStats(sets[picker.value])
+      $('draftCount').textContent=done+' / '+total
+      body.innerHTML=`<div class=split>${gauge(pct(done,total))}<div><b>${done} of ${total} parts drafted</b>
+        <p><i class="dot ok"></i>${review} drafts need review</p><p><i class=dot></i>${remaining} pending</p>
+        ${failed?`<p><i class="dot bad"></i>${failed} failed · excluded from drafts</p>`:''}</div></div>`
+    }
+    picker.onchange()
+  }catch(e){if(body.isConnected&&$('progressPaper').value===id)body.textContent='Progress unavailable. '+e.message}
+}
+function filterPapers(value){
+  const rows=document.querySelectorAll('.papers tbody tr')
+  rows.forEach(r=>r.hidden=!r.textContent.toLowerCase().includes(value.trim().toLowerCase()))
+  $('empty').hidden=[...rows].some(r=>!r.hidden)
+}
+function renderSystem(){
+  const h=health||{},g=h.gpu||{},t=h.test,l=h.loaded?.find(x=>x.name===h.model),ok=h.ready&&g.available&&h.tesseract?.found
+  const info=(icon,label,value)=>`<div class=detail>${ico(icon)}${label}<span>${esc(value||'—')}</span></div>`
+  $('page').innerHTML=`<div class=row><h1>System Status</h1><i class="dot ${ok?'ok':'warn'}"></i>${ok?'All systems operational':!health||h.testing?'Checking systems':'Check system details'}</div>
+  <div class="grid diagnostics"><section class="card stack"><h2>${ico('bot')} Ollama <span class="badge ${h.connected?'b-ok':'b-bad'}">${h.connected?'Connected':health?'Offline':'Checking'}</span></h2>
+  ${esc(h.error)}${info('box','Version',h.version)}${info('link','Endpoint',h.host)}${info('folder','Model directory',h.ollama_models_dir)}
+  <label>Selected model<select onchange="pickModel(this.value)">${h.models?.map(m=>`<option ${m===h.model?'selected':''}>${esc(m)}</option>`).join('')||'<option>No models</option>'}</select></label>
+  <div class=row>Loaded in VRAM <span class=push>${l?formatCount(l.vram_mib)+' / '+formatCount(l.size_mib)+' MiB':'Model not loaded'}</span>${l?`<span class=badge>${l.gpu_percent}% GPU</span>`:''}</div>${meter(pct(l?.vram_mib,l?.size_mib))}
+  ${(h.loaded||[]).filter(x=>x!==l).map(x=>info('cpu',esc(x.name),x.vram_mib+' MiB')).join('')}
+  <div class="note row ${h.testing?'':t?.ok?'ok':t?'bad':''}">${h.testing?'Inference test running…':t?.ok?`${ico('circle-check')}<b title="${esc(t.at+' · '+t.response+' · load '+t.load_ms+' ms · '+t.gpu_percent+'% GPU')}">Inference test passed</b><div class=push>${ico('zap')} ${t.tps} tokens/s<br>${ico('clock')} ${formatCount(t.ms)} ms total</div>`:t?'Inference test failed · '+esc(t.error):'Not tested yet'}</div>
+  ${btn('Run inference test','runTest()','play','blue',h.testing||!h.model?'disabled':'')}</section>
+  <section class=card><h2>${ico('cpu')} GPU</h2>${g.available?`<b>${esc(g.name)}</b>　•　Driver ${esc(g.driver)}<div class=split>${gauge(pct(g.used_mib,g.total_mib),`Memory used<br>${formatCount(g.used_mib)} / ${formatCount(g.total_mib)} MiB`)}<div>${ico('gauge')} GPU utilisation<strong>${g.util}%</strong>${meter(pct(g.util,100))}</div></div>`:esc(g.error||'GPU unavailable')}</section>
+  <section class=card><h2>${ico('scan-line')} OCR</h2><div class=row>${h.tesseract?.found?`<span class="badge b-ok">${ico('check')} Tesseract found</span>${esc(h.tesseract.path)}`:'Tesseract unavailable. Scanned pages cannot be read.'}</div></section></div>`
   icons()
 }
 async function runTest() { health.testing = true; renderSystem(); try { await api('/api/health/test', {}) } finally { await refreshHealth() } }
 async function pickModel(m) { await api('/api/model', { name: m }); toast('Selected ' + m + '. Running an inference test.'); setTimeout(refreshHealth, 1500) }
 
 /* ------------------------------------------------------------- create */
-function renderCreate() {
-  const f = (k, label, multi, hint) => `<label>${label}<input type=file name="${k}" ${multi ? 'multiple' : ''} accept=".pdf,.docx,.txt,.png,.jpg,.jpeg" onchange="this.nextElementSibling.textContent=[...this.files].map(x=>x.name).join(', ')"><small></small></label><small>${hint}</small>`
-  $('page').innerHTML = `<h1>Create Question Paper</h1><div class="card stack" style="max-width:980px">
-  <label>Paper title<input id=ptitle placeholder="e.g. BCS403 DBMS Semester End Examination"></label>
-  <div class=grid>
-   <div>${f('syllabus', 'Syllabus *', false, 'Module or Unit headings are detected automatically.')}</div>
-   <div>${f('sources', 'Textbooks and notes *', true, 'Used as evidence for every generated answer.')}</div>
-   <div>${f('template', 'Question paper template', false, 'Digital or scanned PDF, image, or DOCX. Answer-key pages are separated automatically.')}</div>
-   <div>${f('outcomes', 'CO / PO / PSO document', false, 'Outcome statements and mapping matrices.')}</div>
-   <div>${f('history', 'Previous question papers', true, 'Style examples only.')}</div>
-  </div>
-  <div class=row>${btn('Upload and analyse', 'createProject()', 'upload', 'blue')}<small>Scanned templates take about one minute (300 DPI OCR).</small></div></div>`
+function renderCreate(){
+  const zone=(name,title,multi=false,optional=false)=>`<div class=slot><label class="drop ${optional?'compact':''}" ondragover="event.preventDefault();this.classList.add('over')" ondragleave="this.classList.remove('over')" ondrop="dropFiles(event,this)">
+    <input type=file name="${name}" ${multi?'multiple':''} accept=".pdf,.docx,.txt,.png,.jpg,.jpeg" onchange="showFiles(this)">
+    ${ico('file-text')}${title}${optional?ico('plus'):'<small>Drop files here or <u>Browse</u></small>'}</label><div aria-live=polite></div></div>`
+  $('page').innerHTML=`<h1>Create Question Paper</h1><section class="card upload">
+    <label>Paper title<input id=ptitle placeholder="e.g. BCS403 DBMS Semester End Examination"></label>
+    <h3>Required files</h3><p>These files are essential for generating the question paper.</p>
+    <div class=grid>${zone('syllabus','Syllabus *')}${zone('sources','Textbooks and notes *',true)}</div>
+    <h3>Optional files</h3><p>Add supporting files for better analysis and mapping.</p>
+    <div class="grid g3">${zone('template','Question paper template',false,true)}${zone('outcomes','CO / PO / PSO document',false,true)}${zone('history','Previous question papers',true,true)}</div>
+    <div class=row>${ico('info')} Scanned templates take about one minute at 300 DPI.
+    ${btn('Upload and analyse','createProject()','upload','blue push','id=submitFiles')}</div><output id=transfer aria-live=polite></output></section>`
+  icons()
+  try{uploadCache($('page'))}catch{toast('Browser storage unavailable. Keep this page open while uploading.')}
+}
+function setFiles(input,files){
+  const dt=new DataTransfer()
+  files.forEach(f=>dt.items.add(f))
+  input.files=dt.files
+  input.dispatchEvent(new Event('change',{bubbles:true}))
+}
+function dropFiles(e,label){
+  e.preventDefault();label.classList.remove('over')
+  const input=label.querySelector('input'),files=[...e.dataTransfer.files]
+  if(!files.length||input.disabled)return
+  if(!input.multiple&&files.length>1)return toast('Choose one file for this field.')
+  if(files.some(f=>!input.accept.split(',').some(ext=>f.name.toLowerCase().endsWith(ext))))return toast('Choose PDF, DOCX, TXT, PNG or JPEG files.')
+  setFiles(input,input.multiple?[...input.files,...files]:files)
+}
+function showFiles(input){
+  const target=input.closest('.slot').lastElementChild
+  target.innerHTML=[...input.files].map((f,i)=>`<div class=row>${esc(f.name)}${btn('',`removeUpload(this,${i})`,'x','plain','aria-label="Remove '+esc(f.name)+'"')}</div>`).join('')
   icons()
 }
-async function createProject() {
-  const t = $('ptitle').value.trim()
-  if (!t) return toast('Enter a paper title.')
-  const fd = new FormData(); fd.append('title', t)
-  for (const input of $('page').querySelectorAll('input[type=file][name]')) {
-    for (const file of input.files) fd.append(input.name, file)
-  }
-  if (!fd.has('syllabus')) return toast('Choose the syllabus file.')
-  if (!fd.has('sources')) return toast('Choose at least one textbook or notes file.')
-  toast('Uploading...', true)
-  const p = await api('/api/projects', fd)
-  toast('Uploaded. Analysing documents in the background.')
-  openProject(p.id, 'documents')
+function removeUpload(button,i){
+  const input=button.closest('.slot').querySelector('input')
+  setFiles(input,[...input.files].filter((_,j)=>i!==j))
 }
-
-/* ------------------------------------------------------------ project */
+function activity(title,detail,complete=false){
+  return `<div class="activity ${complete?'complete':''}" role=status>
+    <div class=row>${ico(complete?'circle-check':'loader-circle')}<b>${esc(title)}</b><span>${esc(detail)}</span></div>
+    ${complete?'':'<div class="track busy" role="progressbar" aria-label="'+esc(title)+'"><i></i></div>'}</div>`
+}
+async function createProject(){
+  const title=$('ptitle').value.trim(),output=$('transfer')
+  if(!title)return toast('Enter a paper title.')
+  const fd=new FormData()
+  fd.append('title',title)
+  for(const input of document.querySelectorAll('.slot input'))for(const f of input.files)fd.append(input.name,f)
+  if(!fd.has('syllabus'))return toast('Choose the syllabus file.')
+  if(!fd.has('sources'))return toast('Choose at least one textbook or notes file.')
+  const controls=document.querySelectorAll('.upload :is(button,input)')
+  controls.forEach(x=>x.disabled=true)
+  const submit=$('submitFiles')
+  const cancel=document.createElement('button')
+  cancel.textContent='Cancel upload'
+  submit.after(cancel)
+  output.innerHTML=activity('Uploading','Preparing files…')
+  icons()
+  const track=output.querySelector('.track')
+  const detail=output.querySelector('span')
+  let timer
+  try{
+    const p=await new Promise((resolve,reject)=>{
+      const xhr=new XMLHttpRequest()
+      xhr.open('POST','/api/projects')
+      xhr.responseType='json'
+      const progress=text=>{
+        submit.textContent=text
+        clearTimeout(timer)
+        timer=setTimeout(()=>{
+          reject(Error('Upload stopped responding. Check My Papers before retrying.'))
+          xhr.abort()
+        },60000)
+      }
+      cancel.onclick=()=>xhr.abort()
+      xhr.onabort=()=>reject(Error('Upload cancelled. Your selections are still here.'))
+      progress('Uploading…')
+      xhr.upload.onprogress=e=>{
+        progress('Uploading…')
+        if(!e.lengthComputable||!e.total)return
+        const value=Math.floor(pct(e.loaded,e.total))
+        track.classList.remove('busy')
+        track.setAttribute('aria-valuenow',value)
+        track.firstElementChild.style.width=value+'%'
+        detail.textContent=value+'% · '+formatCount(e.loaded)+' / '+formatCount(e.total)+' bytes'
+      }
+      xhr.upload.onload=()=>{
+        progress('Saving documents…')
+        output.innerHTML=activity('Transfer complete','Waiting for the server to confirm receipt…')
+        icons()
+      }
+      xhr.onload=()=>{
+        const detail=xhr.response?.detail
+        if(xhr.status>=200&&xhr.status<300&&xhr.response?.id)resolve(xhr.response)
+        else reject(Error(Array.isArray(detail)?detail.map(x=>x.msg).join(', '):detail||'Upload failed (HTTP '+xhr.status+').'))
+      }
+      xhr.onerror=()=>reject(Error('Upload failed. Check the local server and reselect any moved or changed files.'))
+      xhr.send(fd)
+    })
+    clearTimeout(timer)
+    try{uploadCache(null,true)}catch{}
+    if(!output.isConnected)toast('Uploaded. Follow analysis in My Papers.')
+    if(output.isConnected){
+      stopPoll()
+      s=p;sessionStorage.lastPaper=p.id;route='project';cur=0;tplItems=null;tplPage=0;step='documents'
+      render();poll()
+    }
+  }catch(e){output.textContent=e.message;toast(e.message)}
+  finally{clearTimeout(timer);cancel.remove();submit.innerHTML=ico('upload')+'Upload and analyse';controls.forEach(x=>x.disabled=false);icons()}
+}
 async function openProject(id, st) {
   await flush()
-  s = await api('/api/p/' + id); route = 'project'; cur = 0; tplItems = null; tplPage = 0
+  s = await api('/api/p/' + id); sessionStorage.lastPaper=id; route = 'project'; cur = 0; tplItems = null; tplPage = 0
   step = st || (!s.processing?.done ? 'documents' : !s.template?.confirmed ? (s.template?.status === 'none' ? 'pattern' : 'template') : 'editor')
   render(); poll()
 }
@@ -138,7 +279,23 @@ async function poll() {
   clearTimeout(pollTimer)
   if (route !== 'project' || !s) return
   if (!s.processing?.done) {
-    pollTimer = setTimeout(async () => { const n = await api('/api/p/' + s.id); const was = s.processing?.stage; s = n; if (n.processing?.stage !== was || n.processing?.done) { if (n.processing?.done) tplItems = null; renderProject() } poll() }, 2000)
+    const current=s
+    pollTimer=setTimeout(async()=>{
+      if(s!==current)return
+      try{
+        const response=await fetch('/api/p/'+current.id,{signal:AbortSignal.timeout(15000)})
+        if(!response.ok)throw Error('HTTP '+response.status)
+        const next=await response.json()
+        if(s!==current)return
+        s=next
+        if(next.processing?.done)tplItems=null
+        if(next.processing?.done||next.processing?.stage!==current.processing?.stage)renderProject()
+      }catch(e){
+        if(s!==current)return
+        toast('Analysis status unavailable. Retrying… '+e.message)
+      }
+      poll()
+    },2000)
   }
   if (s.job?.running) watchJob()
 }
@@ -147,8 +304,10 @@ async function setStep(k) { await flush(); step = k; if (k === 'template') tplIt
 function processingBanner() {
   const p = s.processing || {}
   if (p.error) return `<div class="note bad" style="margin-top:10px">${esc(p.message)}: ${esc(p.error)}</div>`
-  if (!p.done) return `<div class="card stack"><div class="row"><b>${esc(p.message || 'Working')}</b><span class=muted>${esc(p.stage)}</span></div><div class=loading></div></div>`
-  return ''
+  const count=s.files?.length||0
+  const uploaded=count+' file'+(count===1?'':'s')+' uploaded'
+  if(!p.done)return activity(p.stage==='queued'?'Waiting for analysis':'Analysing documents',uploaded+' · '+(p.message||'Processing documents'))
+  return step==='documents'?activity('Analysis complete',uploaded+' · '+formatCount(s.chunks||0)+' passages indexed',true):''
 }
 function renderProject() {
   if (!s) return
@@ -188,12 +347,13 @@ function renderTemplate() {
   <div class=tpl style="margin-top:12px">
    <div class="card stack" style="margin:0"><div class="row between"><b>Page ${tplPage + 1} of ${pages.length} · ${ROLE[pages[tplPage]?.role]?.[0] || ''}</b><div class=row>${btn('', 'tplPage=Math.max(0,tplPage-1);renderTemplate();icons()', 'chevron-left')}${btn('', `tplPage=Math.min(${pages.length - 1},tplPage+1);renderTemplate();icons()`, 'chevron-right')}<small>Drag on the page to define a region</small></div></div>
     <div class=viewer id=viewer><img id=tplimg draggable=false src="/api/p/${s.id}/page/${f}/${tplPage}?dpi=110&boxes=1&t=${Date.now()}" onmousedown="dragStart(event)"><div class=sel id=sel hidden></div></div>
-    <small>Blue: detected question rows · green: marks / level / CO cells · orange: module and OR rows.</small></div>
+    <small>Blue: detected question rows · green: marks / level / CO cells · orange: module and OR rows.</small>
+    ${(pages[tplPage]?.conflicts||[]).map(x=>`<div class="note warn">Check printed value · Tesseract read ${esc(x.primary)} · Windows read ${esc(x.secondary)}</div>`).join('')}</div>
    <div class="card stack" style="margin:0">
     <div class="grid g3"><div><small>University</small><div>${esc(h.university || '-')}</div></div><div><small>Heading</small><div>${esc(h.exam_heading || '-')}</div></div><div><small>Subject / code</small><div>${esc(h.subject || '-')} ${esc(h.code || '')}</div></div><div><small>Duration / max marks</small><div>${esc(h.duration || '-')} / ${esc(h.max_marks ?? '-')}</div></div><div><small>USN boxes</small><div>${h.usn ? (h.usn_boxes || 'present') : '-'}</div></div><div><small>Rule</small><div>${esc(h.rule?.text || '-')}</div></div></div>
     <div class="row"><span class=badge>${st.modules} modules</span><span class=badge>${st.questions} full questions</span><span class=badge>${tplItems.length} subquestions</span><span class=badge>${st.or} OR alternatives</span>${st.bad.map(x => `<span class="badge b-warn">${esc(x)}</span>`).join('')}</div>
     <div class=scrollbox><table class=tbl><tr><th style="width:46px">Q</th><th style="width:40px">Part</th><th style="width:50px">Mod</th><th>Question text (from template)</th><th style="width:52px">Marks</th><th style="width:50px">BL</th><th style="width:70px">CO</th><th style="width:34px" title="OR before this question">OR</th><th style="width:30px"></th></tr>
-    ${tplItems.map((r, i) => `<tr onclick="if(${r.page ?? -1}>=0&&tplPage!==${r.page ?? 0}){tplPage=${r.page ?? 0};renderTemplate();icons()}"><td><input value="${esc(r.q)}" onchange="tplItems[${i}].q=this.value.replace(/\\D/g,'')"></td><td><input value="${esc(r.part)}" onchange="tplItems[${i}].part=this.value"></td><td><input value="${esc(r.module)}" onchange="tplItems[${i}].module=this.value"></td><td><textarea rows=2 onchange="tplItems[${i}].text=this.value">${esc(r.text)}</textarea>${r.inferred ? '<small class=muted>number inferred</small> ' : ''}${r.confidence && r.confidence < 75 ? `<small class=muted>OCR ${Math.round(r.confidence)}%</small>` : ''}${r.figure ? ' <span class="badge b-warn">figure</span>' : ''}</td><td><input value="${esc(r.marks ?? '')}" style="${r.marks == null ? 'border-color:#f59e0b' : ''}" onchange="tplItems[${i}].marks=this.value===''?null:+this.value;renderTemplate();icons()"></td><td><input value="${esc(r.bl)}" onchange="tplItems[${i}].bl=this.value.toUpperCase()"></td><td><input value="${esc(r.co)}" onchange="tplItems[${i}].co=this.value.toUpperCase()"></td><td><input type=checkbox ${r.after_or ? 'checked' : ''} onchange="tplItems[${i}].after_or=this.checked"></td><td>${btn('', `tplItems.splice(${i},1);renderTemplate();icons()`, 'trash-2', 'plain danger')}</td></tr>`).join('')}
+    ${tplItems.map((r, i) => `<tr onclick="if(${r.page ?? -1}>=0&&tplPage!==${r.page ?? 0}){tplPage=${r.page ?? 0};renderTemplate();icons()}"><td><input value="${esc(r.q)}" onchange="tplItems[${i}].q=this.value.replace(/\\D/g,'')"></td><td><input value="${esc(r.part)}" onchange="tplItems[${i}].part=this.value"></td><td><input value="${esc(r.module)}" onchange="tplItems[${i}].module=this.value"></td><td><textarea rows=2 onchange="tplItems[${i}].text=this.value">${esc(r.text)}</textarea>${r.inferred ? '<small class=muted>number inferred</small> ' : ''}${r.confidence && r.confidence < 75 ? `<small class=muted>OCR ${Math.round(r.confidence)}%</small>` : ''}${r.figure ? ' <span class="badge b-warn">figure</span>' : ''}</td><td><input value="${esc(r.marks ?? '')}" style="${r.marks == null ? 'border-color:var(--warning)' : ''}" onchange="tplItems[${i}].marks=this.value===''?null:+this.value;renderTemplate();icons()"></td><td><input value="${esc(r.bl)}" onchange="tplItems[${i}].bl=this.value.toUpperCase()"></td><td><input value="${esc(r.co)}" onchange="tplItems[${i}].co=this.value.toUpperCase()"></td><td><input type=checkbox ${r.after_or ? 'checked' : ''} onchange="tplItems[${i}].after_or=this.checked"></td><td>${btn("Split",`editDetected(${i},false)`)}${btn("Merge",`editDetected(${i},true)`)}${btn('', `tplItems.splice(${i},1);renderTemplate();icons()`, 'trash-2', 'plain danger')}</td></tr>`).join('')}
     </table></div>
     <div class=row>${btn('Add row', "tplItems.push({q:'',part:'',module:'',text:'',marks:null,bl:'',co:'',page:tplPage});renderTemplate();icons()", 'plus')}<small>Edit any detected cell. Rows are kept in this order.</small></div>
    </div></div>`
@@ -400,7 +560,12 @@ async function buildStructure() {
 
 /* ------------------------------------------------------------- saving */
 let pending = new Set()
-function dirty(keys) { keys.forEach(k => pending.add(k)); clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 700) }
+function dirty(keys) {
+  if(keys.includes('rows')&&['Approved','Finalized'].includes(s.paper.workflow)){
+    s.paper.workflow='Under review';pending.add('paper')
+  }
+  keys.forEach(k => pending.add(k)); clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 700)
+}
 let saving = Promise.resolve()
 function saveNow() {
   saving=saving.then(writePending)
@@ -508,7 +673,7 @@ function genButtons() {
   return languageButton() + btn('Generate Entire Paper', "generate('all')", 'sparkles', 'blue') + (failed ? btn(`Retry ${failed} failed`, "generate('failed')", 'rotate-ccw') : '') + (j && !j.running ? btn('Generation log', 'showJobLog()', 'list') : '')
 }
 function showJobLog() { modal(`<h2>Generation log</h2><pre style="white-space:pre-wrap;font-size:11.5px">${esc((s.job?.log || []).join('\n'))}</pre>${btn('Close', 'closeModal()')}`) }
-async function generate(mode, rows, answerOnly = false) {
+async function generate(mode, rows, answerOnly = false, replaceEdited = false) {
   if (!s.template?.confirmed) return toast('Confirm the paper structure in the Template or Pattern step first.')
   const a = audit()
   if (mode === 'all' && a.issues.length && !confirm('The mark structure has issues:\n' + a.issues.join('\n') + '\n\nGenerate anyway?')) return
@@ -516,9 +681,10 @@ async function generate(mode, rows, answerOnly = false) {
   if (mode==='all') {
     const pre = await api(projectPath('generation/preflight'))
     if (!pre.passages) return toast('No indexed textbook passages. Check Documents.')
+    if (pre.academic.length && !confirm(pre.academic.map(x=>x.message).join('\n')+'\nContinue with eligible slots?'))return readiness()
     if (pre.weak.length && !confirm('Missing or weak coverage for '+pre.weak.join(', ')+'. Continue?')) return
   }
-  try { s.job = await api(`/api/p/${s.id}/generate`, { mode, rows, answer_only: answerOnly }) } catch (e) { return toast(e.message) }
+  try { s.job = await api(`/api/p/${s.id}/generate`, { mode, rows, answer_only: answerOnly, replace_edited: replaceEdited }) } catch (e) { return toast(e.message) }
   for (const i of s.job.pending) s.rows[i].status = 'queued'
   renderProject(); watchJob()
 }
@@ -534,7 +700,7 @@ function watchJob() {
     if (changed.length) { const rows = await api(`/api/p/${s.id}/rows?idx=` + changed.join(',')); for (const k in rows) if (s.rows[k] && (rows[k].rev || 0) > (s.rows[k].rev || 0)) s.rows[k] = rows[k] }
     if (step === 'editor') { const h = document.querySelector('#page > .row.between > .row'); if (h) h.innerHTML = genButtons(); icons(); if (changed.length) { if (changed.includes(cur)) renderLeft(); drawPreview() } }
     if (s.job?.running) watchJob()
-    else { toast(`Generation finished: ${s.job.done} completed, ${s.job.failed} failed.`); renderProject() }
+    else { toast(`Generation finished: ${s.job.done} completed, ${s.job.failed} failed.`); if(['batch','resume'].includes(s.job.mode))return openProject(s.id,step); renderProject() }
   }, 1500)
 }
 function row() { return s.rows[cur] }
@@ -542,7 +708,7 @@ function renderEditor() {
   if (!s.rows?.length) { $('content').innerHTML = `<div class="card stack"><h2>No question slots</h2><p>Confirm the template or define the structure first.</p>${btn('Template', "setStep('template')")}${btn('Define structure', "setStep('pattern')")}</div>`; return }
   cur = Math.min(cur, s.rows.length - 1)
   $('content').innerHTML = `<div class=workspace>
-   <section class=pane><div class=head><div class=tabs>${LTABS.map((t, i) => btn(t, `tab=${i};renderLeft()`, '', tab === i ? 'on' : '', `id=tab${i}`)).join('')}</div></div><div class=body id=left></div></section>
+   <section class=pane><div class=head><div class=tabs>${LTABS.map((t, i) => btn(t, `openEditorTab(${i})`, '', tab === i ? 'on' : '', `id=tab${i}`)).join('')}</div></div><div class=body id=left></div></section>
    <section class=pane id=prevpane><div class=head><select onchange="view=this.selectedIndex;drawPreview()">${VIEWS.map((v, i) => `<option ${i === view ? 'selected' : ''}>${v}</option>`).join('')}</select>
     ${btn('', 'zoomBy(-.1)', 'zoom-out', 'plain', 'title="Zoom out"')}<small id=zl style="width:38px;text-align:center"></small>${btn('', 'zoomBy(.1)', 'zoom-in', 'plain', 'title="Zoom in"')}${btn('', 'fit=true;zoom=0;drawPreview()', 'move-horizontal', 'plain', 'title="Fit to width"')}${btn('', 'fullscreen()', 'maximize', 'plain', 'title="Fullscreen"')}
     <div class=spacer></div>${btn('', 'pageBy(-1)', 'chevron-left', 'plain', 'title="Previous page"')}<small id=pgl></small>${btn('', 'pageBy(1)', 'chevron-right', 'plain', 'title="Next page"')}
@@ -552,6 +718,18 @@ function renderEditor() {
 }
 function setTab(i) { tab = i; document.querySelectorAll('.tabs button').forEach((b, k) => b.classList.toggle('on', k === i)) }
 function field(label, val, on, type = 'text', extra = '') { return `<label>${label}<input type="${type}" value="${esc(val ?? '')}" oninput="${on}" ${extra}></label>` }
+function lineHeight(){return Math.max(1,Math.min(3,Number(s.layout.spacing)||1.19))}
+function studentPreview(){
+  view=0
+  document.querySelector('#prevpane select').selectedIndex=0
+  $('vp').scrollTop=0
+}
+function openEditorTab(i){
+  if(i===1){studentPreview();drawPreview()}
+  tab=i
+  renderLeft()
+  $('left').scrollTop=0
+}
 function renderLeft() {
   setTab(tab)
   const P = s.paper, L = s.layout, r = row()
@@ -563,27 +741,30 @@ function renderLeft() {
    <div class="grid g3"><label class="row chk-field"><input type=checkbox ${L.show_usn ? 'checked' : ''} onchange="s.layout.show_usn=this.checked;if(this.checked&&!usnCount())s.layout.usn_boxes=10;dirty(['layout']);renderLeft();drawPreview()"> Show USN boxes</label>${field('USN boxes', L.usn_boxes, "s.layout.usn_boxes=Math.max(1,Math.min(20,Math.trunc(+this.value)));dirty(['layout']);drawPreview()", 'number', 'min=1 max=20 step=1 onchange="this.value=s.layout.usn_boxes" '+(L.show_usn?'':'disabled'))}${field('Margins (mm)', L.margin_mm, "s.layout.margin_mm=+this.value;dirty(['layout']);drawPreview()", 'number')}
    <label>Font family<select onchange="s.layout.font_family=this.value;dirty(['layout']);drawPreview()">${['Times New Roman', 'Cambria', 'Georgia', 'Arial', 'Calibri'].map(f => `<option ${L.font_family === f ? 'selected' : ''}>${f}</option>`).join('')}</select></label>${field('Font size (pt)', L.font_size, "s.layout.font_size=+this.value;dirty(['layout']);drawPreview()", 'number', 'min=8 max=16 step=.5')}
    <label>Header alignment<select onchange="s.layout.align=this.value;dirty(['layout']);drawPreview()">${['left', 'center', 'right'].map(f => `<option ${L.align === f ? 'selected' : ''}>${f}</option>`).join('')}</select></label></div>
-   <div class="grid g3">${['m', 'l', 'c'].map((k, i) => field(['Marks', 'Bloom', 'Outcome'][i] + ' column label', L.columns?.[k], `s.layout.columns.${k}=this.value;dirty(['layout']);drawPreview()`)).join('')}</div>
+   <div class="grid g3">${(paperStyle()==='table'?['m', 'l', 'c']:[]).map((k, i) => field(['Marks', 'Bloom', 'Outcome'][i] + ' column label', L.columns?.[k]??k.toUpperCase(), `s.layout.columns??={};s.layout.columns.${k}=this.value;dirty(['layout']);drawPreview()`)).join('')}</div>
    ${field('Footer text', L.footer, upd('layout', 'footer', 'layout'))}${field('Page numbering ({n} and {total})', L.page_numbering, upd('layout', 'page_numbering', 'layout'))}</div>`
   if (tab === 1 || tab === 0) {
     const art = {...s.template?.artwork, panel:L.custom_panel || s.template?.artwork?.panel}
-    h = `<div class=stack><label>Student paper layout<select onchange="s.layout.paper_style=this.value;dirty(['layout']);renderLeft();drawPreview()">
+    h = `<div class=stack><label>Student paper layout<select onchange="studentPreview();s.layout.paper_style=this.value;dirty(['layout']);renderLeft();drawPreview()">
       <option value="original" ${paperStyle()==='original'?'selected':''}>Original template · artwork and numbering</option>
       <option value="traditional" ${paperStyle()==='traditional'?'selected':''}>Exam sheet · numbered questions</option>
       <option value="table" ${paperStyle()==='table'?'selected':''}>Table · marks, Bloom level and outcomes</option>
       </select></label>
-      ${paperStyle()==='original' && art.panel ? `<label><input type=checkbox ${L.use_panel!==false?'checked':''} onchange="s.layout.use_panel=this.checked;dirty(['layout']);drawPreview()"> Original instructions, seat number and signature panel</label>` : ''}
+      ${paperStyle()==='original' && art.panel ? `<label><input type=checkbox ${L.use_panel!==false?'checked':''} onchange="s.layout.use_panel=this.checked;dirty(['layout']);renderLeft();drawPreview()"> Original instructions, seat number and signature panel</label>` : ''}
       ${paperStyle()==='original' && art.banner ? `<label><input type=checkbox ${L.use_banner!==false?'checked':''} onchange="s.layout.use_banner=this.checked;dirty(['layout']);drawPreview()"> Original barcode and paper code (when the code matches)</label>` : ''}
+      ${paperStyle()==='original'&&art.banner&&art.code!==P.code?'<small>Barcode hidden because the subject code differs from the scanned code.</small>':''}
       ${layoutOptions()}${h}</div>`
   }
   if (tab === 2) h = questionTab(r)
   if (tab === 3) h = schemeTab(r)
   if (tab === 4) h = outcomeTab(r)
-  if (tab === 5) h = `<div class=stack><h2>${esc(r.label)} · reference passages</h2>${(r.refs || []).map(([src, t]) => `<div class=card style="margin:0"><b>${esc(src)}</b><p style="white-space:pre-wrap;color:#1f2937">${esc(t)}</p></div>`).join('') || '<p>Passages appear after generation.</p>'}${r.original ? `<div class=card style="margin:0"><b>Template question (style example)</b><p>${esc(r.original)}</p></div>` : ''}</div>`
+  if (tab === 5) h = `<div class=stack><h2>${esc(r.label)} · reference passages</h2>${(r.refs || []).map(([src, t]) => `<div class=card style="margin:0"><b>${esc(src)}</b><p style="white-space:pre-wrap;color:var(--text-primary)">${esc(t)}</p></div>`).join('') || '<p>Passages appear after generation.</p>'}${r.original ? `<div class=card style="margin:0"><b>Template question (style example)</b><p>${esc(r.original)}</p></div>` : ''}</div>`
   $('left').innerHTML = h; icons()
   if (tab === 2 && $('qed')) $('qed').innerHTML = r.rich || esc(r.question).replace(/\n/g, '<br>')
 }
 function auditBox() { const a = audit(); return `<div class="note ${a.issues.length ? 'warn' : 'ok'}">Attempted marks <b>${a.total}</b>${a.mm ? ' of ' + a.mm : ''}${a.issues.length ? '<br>' + a.issues.map(esc).join('<br>') : ''}</div>` }
+STATUS.reviewing = ['Examiner review', 'b-violet']
+STATUS.answering = ['Writing answer', 'b-violet']
 function statusBadge(r) { const [t, c] = STATUS[r.status || 'pending'] || [r.status, '']; return `<span class="badge ${c}">${t}</span>` }
 function questionTab(r) {
   const mods = [...new Set(s.rows.map(x => x.module))]
@@ -591,19 +772,20 @@ function questionTab(r) {
   const parts = s.rows.map((x, i) => [x, i]).filter(([x]) => x.q === r.q)
   const tops = s.analysis?.[r.module]?.topics || []
   const pick = (list, val, fn) => `<select onchange="${fn}">${list.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`
-  const busy = ['queued', 'retrieving', 'generating'].includes(r.status)
+  const busy = ['queued', 'retrieving', 'generating','reviewing','answering'].includes(r.status)
   return `<div class=stack>
    <div class=qsel><label>Module${pick(mods.map(m => [m, 'Module ' + m]), r.module, "selectRow(s.rows.findIndex(x=>x.module===this.value))")}</label><label>Question${pick(qs.map(q => [q, 'Q' + q]), r.q, "selectRow(s.rows.findIndex(x=>x.q===this.value))")}</label><label>Subquestion${pick(parts.map(([x, i]) => [i, x.part ? '(' + x.part + ')' : 'whole']), cur, 'selectRow(+this.value)')}</label></div>
    <div class="row between"><div class=row><h2>${esc(r.label)}</h2>${statusBadge(r)}${r.figure ? '<span class="badge b-warn">Figure question</span>' : ''}</div><div class=row>${btn('', 'selectRow(cur-1)', 'chevron-left', 'plain')}<small>${cur + 1} / ${s.rows.length}</small>${btn('', 'selectRow(cur+1)', 'chevron-right', 'plain')}</div></div>
+   ${btn('Generation evidence','showEvidence()','book-open')}
    ${r.status === 'failed' ? `<div class="note bad"><b>Generation failed.</b> ${esc(r.error)}</div>` : ''}
    ${(r.issues || []).length && r.status !== 'validated' ? `<div class="note warn">${r.issues.map(esc).join('<br>')}</div>` : ''}
    <label>Syllabus topic<input list=toplist value="${esc(r.topic)}" placeholder="Search topics in module ${esc(r.module)}" onchange="row().topic=this.value;row().manual_topic=true;dirty(['rows'])"><datalist id=toplist>${tops.map(t => `<option value="${esc(t)}">`).join('')}</datalist></label>
-   <div class="grid g4">${field('Marks', r.marks, "setMarks(+this.value)", 'number', 'min=1')}<label>Bloom level${pick([['', '-'], ...['L1', 'L2', 'L3', 'L4', 'L5', 'L6'].map(x => [x, x])], r.bl, "row().bl=this.value;dirty(['rows']);drawPreview()")}</label><label>Difficulty${pick([['', '-'], ['Easy', 'Easy'], ['Medium', 'Medium'], ['Hard', 'Hard']], r.difficulty, "row().difficulty=this.value;row().difficulty_manual=true;dirty(['rows'])")}</label><label>Type${pick(types.map(x => [x, x]), r.qtype, "row().qtype=this.value;dirty(['rows'])")}</label></div>
-   <label>Question</label><div class=rte><div class=tb>${['bold', 'italic', 'underline', 'superscript', 'subscript'].map(c => btn('', `fmt('${c}')`, c, '', `title="${c}"`)).join('')}${btn('', "fmt('insertOrderedList')", 'list-ordered', '', 'title="Numbered list"')}</div><div contenteditable=true id=qed oninput="readQ()" onpaste="paste(event)"></div></div>
+   <div class="grid g4">${field('Marks', r.marks, "setMarks(+this.value)", 'number', 'min=1')}<label>Bloom level${pick([['', '-'], ...['L1', 'L2', 'L3', 'L4', 'L5', 'L6'].map(x => [x, x])], r.bl, "row().bl=this.value;dirty(['rows']);drawPreview()")}</label><label>Difficulty${pick([['', '-'], ['Easy', 'Easy'], ['Medium', 'Medium'], ['Hard', 'Hard']], r.difficulty, "setDifficulty(this.value)")}</label><label>Type${pick(types.map(x => [x, x]), r.qtype, "changeKind(this.value)")}</label></div>
+   ${questionOptions(r)}${r.qtype==='MCQ'?mcqEditor(r):`<label>Question</label><div class=rte><div class=tb>${['bold', 'italic', 'underline', 'superscript', 'subscript'].map(c => btn('', `fmt('${c}')`, c, '', `title="${c}"`)).join('')}${btn('', "fmt('insertOrderedList')", 'list-ordered', '', 'title="Numbered list"')}</div><div contenteditable=true id=qed oninput="readQ()" onpaste="paste(event)"></div></div>`}
    <label>Formula (LaTeX)<input value="${esc(r.formula)}" placeholder="e.g. \\pi_{Sname}(\\sigma_{Rating>7}(SAILOR))" oninput="row().formula=this.value;dirty(['rows']);$('fx').innerHTML=tex(this.value);drawPreview()"></label><div id=fx>${tex(r.formula)}</div>
-   <label>Diagram (PNG/JPEG)<input type=file accept="image/png,image/jpeg" onchange="loadFig(this)"></label>${r.image ? `<div class=row><img src="${r.image}" style="max-height:80px;border:1px solid #ddd">${btn('Remove diagram', "row().image='';dirty(['rows']);renderLeft();drawPreview()", 'trash-2')}</div>` : ''}
-   <div class=row>${btn(r.question ? 'Regenerate question' : 'Generate question', 'genOne(false)', 'sparkles', 'blue', busy || s.job?.running ? 'disabled' : '')}${btn('Generate answer for this question', 'genOne(true)', 'wand-2', '', busy || s.job?.running || !r.question ? 'disabled' : '')}${btn('Mark validated', 'validateRow()', 'check-check', '', !r.question ? 'disabled' : '')}</div>
-   ${r.gen ? `<small>Generated by ${esc(r.gen.model)} in ${r.gen.ms} ms (${r.gen.tokens} tokens)</small>` : ''}
+   <label>Student paper diagram (PNG/JPEG)<input type=file accept="image/png,image/jpeg" onchange="loadFig(this)"></label>${r.image ? `<div class=row><img src="${r.image}" style="max-height:80px;border:1px solid #ddd">${btn('Remove diagram', "row().image='';dirty(['rows']);renderLeft();drawPreview()", 'trash-2')}</div>` : ''}
+   <div class=row>${btn(r.question ? 'Regenerate question' : 'Generate question', 'genOne(false)', 'sparkles', 'blue', busy || s.job?.running ? 'disabled' : '')}${btn('Generate answer for this question', 'genOne(true)', 'wand-2', '', r.qtype==='MCQ'||busy || s.job?.running || !r.question ? 'disabled' : '')}${btn('Mark validated', 'validateRow()', 'check-check', '', !r.question ? 'disabled' : '')}</div>
+   ${answerTools(r)}${r.gen ? `<small>Generated by ${esc(r.gen.model)} in ${r.gen.ms} ms (${r.gen.tokens} tokens)</small>` : ''}
    ${r.original ? `<details><summary>Template question (style example only)</summary><p>${esc(r.original)}</p></details>` : ''}</div>`
 }
 function tex(t) { if (!t) return ''; try { return katex.renderToString(t, { throwOnError: true }) } catch (e) { return `<small class=muted>Formula error: ${esc(e.message)}</small>` } }
@@ -617,13 +799,16 @@ function loadLogo(i) { loadImg(i, u => { s.layout.logo = u; dirty(['layout']); r
 function loadFig(i) { loadImg(i, u => { row().image = u; dirty(['rows']); renderLeft(); drawPreview() }) }
 async function genOne(answer) {
   const r = row()
+  if(!permitted())return
+  if(answer&&r.qtype==='MCQ')return toast('Select the correct option in Questions or regenerate the entire MCQ.')
   if (!answer && (r.question || r.steps?.length) && !confirm('Replace the existing question and answer for ' + r.label + '?')) return
   if (answer && r.steps?.length && !confirm('Replace the existing marking scheme for ' + r.label + '?')) return
-  await generate('rows', [cur], answer)
+  await generate('rows', [cur], answer, !answer)
 }
 function validateRow() {
   const r = row(), st = r.steps || []
   const sum = st.reduce((a, x) => a + (+x.marks || 0), 0)
+  if(r.qtype==='MCQ'&&!mcqReady(r))return toast('Complete all four options and choose the correct answer.')
   if (!r.question.trim()) return toast('Enter the question first.')
   if (!st.length) return toast('Add marking steps in the Marking Scheme tab, or generate the answer.')
   if (sum !== r.marks) return toast(`Marking steps total ${sum}; the question carries ${r.marks}. Adjust the step marks in the Marking Scheme tab.`)
@@ -640,7 +825,7 @@ function schemeTab(r) {
   <tr><td></td><td><b>Total</b></td><td></td><td><b>${sum}</b></td><td></td></tr></table>
   <div class=row>${btn('Add step', "row().steps.push({answer:'',formula:'',marks:1});stepEdit(true)", 'plus')}${btn('Generate answer', 'genOne(true)', 'wand-2', '', !r.question ? 'disabled' : '')}</div></div>`
 }
-function stepEdit(re) { const r = row(); if (r.status === 'validated') r.status = 'review'; dirty(['rows']); drawPreview(); if (re) renderLeft() }
+function stepEdit(re) { const r = row(); if(r.answerDiagram?.summary)delete r.answerDiagram; if (r.status === 'validated') r.status = 'review'; dirty(['rows']); drawPreview(); if (re) renderLeft() }
 function moveStep(i, d) { const st = row().steps; if (!d) { if (!confirm('Delete this step?')) return; st.splice(i, 1) } else if (st[i + d]) [st[i], st[i + d]] = [st[i + d], st[i]]; stepEdit(true) }
 function outcomeTab(r) {
   const st = s.catalog?.statements || []
@@ -648,7 +833,7 @@ function outcomeTab(r) {
   return `<div class=stack><h2>${esc(r.label)} · outcome mapping</h2>${r.co_printed ? '<div class="note ok">CO code printed on the original paper is preserved.</div>' : r.co_suggested ? '<div class=note>Suggested automatically. Faculty can override.</div>' : ''}
   <div class=chips>${st.map(x => `<span class="chip ${sel.includes(x.code) ? 'on' : ''}" title="${esc(x.text)}" onclick="toggleCo('${x.code}')">${esc(x.code)}</span>`).join('') || '<p>No course outcomes found. Add them in the Outcomes step.</p>'}</div>
   <table class=tbl>${st.filter(x => sel.includes(x.code)).map(x => `<tr><td style="width:60px"><b>${esc(x.code)}</b></td><td>${esc(x.text)}</td></tr>`).join('')}</table>
-  ${field('CO codes (override)', r.co, "row().co=this.value.toUpperCase();row().co_printed=false;dirty(['rows']);drawPreview()")}
+  ${field('CO codes (override)', r.co, "row().co=this.value.toUpperCase();row().co_printed=false;row().co_suggested=false;dirty(['rows']);drawPreview()")}
   <div class=row>${btn('Suggest outcome', 'suggestCo()', 'sparkles')}</div><div id=cosug></div>
   <h3>Connected PO / PSO (approved matrix only)</h3>${!s.approved ? '<div class="note warn">The mapping matrix is not approved. Approve it in the Outcomes step to retrieve PO and PSO links.</div>' : (r.po || []).length ? `<div class=badges>${r.po.map(x => `<span class="badge b-blue">${esc(x.code)} · strength ${esc(x.strength)}</span>`).join('')}</div>` : '<p>No PO/PSO links for the selected CO in the approved matrix.</p>'}
   ${field('PO / PSO override (optional)', r.po_override || '', "row().po_override=this.value;dirty(['rows']);drawPreview()")}</div>`
@@ -661,10 +846,11 @@ async function suggestCo() {
 }
 
 /* ------------------------------------------------------------ preview */
-function vars() { const L = s.layout; return `--pf:'${(L.font_family || 'Times New Roman').replace(/'/g, '')}';--ps:${+L.font_size || 12}pt;--pm:${+L.margin_mm || 15}mm;--pa:${L.align || 'center'}` }
+function vars() { const L = s.layout; return `--pf:'${(L.font_family || 'Times New Roman').replace(/'/g, '')}';--ps:${+L.font_size || 12}pt;--pm:${+L.margin_mm || 15}mm;--qh-leading:${lineHeight()};--pa:${L.align || 'center'}` }
 function paperStyle() {
   const style=s.layout.paper_style
   if ((!style || style==='exam') && (s.template?.artwork?.panel || s.layout.custom_panel)) return 'original'
+  if(style==='exam')return 'traditional'
   return style || (s.rows.some(r => r.choice_kind) ? 'traditional' : 'table')
 }
 function usnCount() {
@@ -678,10 +864,10 @@ function examHeader() {
   const p = s.paper, art = s.template?.artwork || {}
   const image = a => a ? `<img style="display:block;width:100%;max-width:none;max-height:none;height:auto;aspect-ratio:${a.width}/${a.height}" src="${esc(a.src)}">` : ''
   const banner = paperStyle()==='original' && art.banner && art.code === p.code && s.layout.use_banner !== false
-  const version = p.version_label ? '<div class=hd><b>'+esc(p.version_label)+'</b></div>' : art.version && languageCode() === 'en' ? '<div class=hd><b>ENGLISH VERSION</b></div>' : ''
+  const version = p.version_label ? '<div class=hd><b>'+esc(p.version_label)+'</b></div>' : p.version_label==null && art.version && languageCode() === 'en' ? '<div class=hd><b>ENGLISH VERSION</b></div>' : ''
   return `<div class=hd>${banner ? image(art.banner) : esc(p.code)}
-    ${s.layout.logo ? `<img src="${esc(s.layout.logo)}">` : ''}
-    ${[p.university,p.college,p.heading,p.subject,p.date,s.other_sets?'Set '+s.active_set:''].filter(Boolean).map(t=>`<div><b>${esc(t)}</b></div>`).join('')}</div>
+    ${headerLogo()}
+    ${[p.university,p.college,p.heading,p.subject,p.semester&&!p.heading?.includes(p.semester)?p.semester:'',p.date,s.other_sets?'Set '+s.active_set:''].filter(Boolean).map(t=>`<div><b>${esc(t)}</b></div>`).join('')}</div>
     ${extraIdentity()}${usnCount() ? `<div class=usnrow>${usnBoxes()}</div>` : ''}
     <div class=tm><b>${p.duration ? 'Time: '+esc(p.duration) : ''}</b><b>Total Marks: ${esc(p.max_marks)}</b></div>
     ${s.layout.use_panel !== false && paperStyle()==='original' ? image(s.layout.custom_panel || art.panel) : ''}
@@ -699,7 +885,7 @@ function examBlocks() {
     const separator = r.after_or ? `<div style="text-align:center;font-weight:bold">${or ? or + (s.paper.language.endsWith('-en')?' / OR':'') : 'OR'}</div>` : ''
     const q = first ? esc(s.layout.prefix??'Q-')+esc(r.q)+'.' : ''
     const sub = r.part ? esc(r.part)+')' : ''
-    const line = (num,part,body,marks) => `<div class=examline style="line-height:${+s.layout.spacing||1.19}"><b>${num}</b><span>${part}</span><div>${body}</div><b>${marks}</b></div>`
+    const line = (num,part,body,marks) => `<div class=examline style="line-height:${lineHeight()}"><b>${num}</b><span>${part}</span><div>${body}</div><b>${s.layout.hide_marks?'':marks}</b></div>`
     return `<div class="examitem q ${i === cur ? 'cur' : ''}" data-i="${i}">${r.section&&r.section!==prev?.section?'<center><b>'+paperText(r,'section',esc(r.section))+'</b></center>':''}${separator}${label ? line(q,'','<b>'+label+'</b>',totals.get(r.group) ?? '') : ''}${line(label?'':q,sub,qtext(r),r.prompt_title || r.choice_kind === 'any' ? '' : r.marks)}</div>`
   })
 }
@@ -707,8 +893,8 @@ function header() {
   if (view === 0 && paperStyle() !== 'table') return examHeader()
   const P = s.paper, L = s.layout
   const usn = usnBoxes() || '<span></span>'
-  return `<div class=hd>${L.logo ? `<img src="${L.logo}">` : ''}</div>${s.other_sets?'<b>Set '+esc(s.active_set)+'</b>':''}${extraIdentity()}<div class=usnrow>${usn}<b>${esc(P.code)}</b></div>
-  <div class=hd>${P.college?'<div>'+esc(P.college)+'</div>':''}${P.university ? `<div class=h1>${esc(P.university)}</div>` : ''}${P.heading ? `<div class=h1>${esc(P.heading)}</div>` : ''}${P.subject ? `<div class=h2>${esc(P.subject)}</div>` : ''}${P.semester && !(P.heading || '').toLowerCase().includes((P.semester || '').toLowerCase()) ? `<div>${esc(P.semester)}</div>` : ''}</div>
+  return `<div class=hd>${headerLogo()}</div>${s.other_sets?'<b>Set '+esc(s.active_set)+'</b>':''}${extraIdentity()}<div class=usnrow>${usn}<b>${esc(P.code)}</b></div>
+  <div class=hd>${P.college?'<div>'+esc(P.college)+'</div>':''}${P.university ? `<div class=h1>${esc(P.university)}</div>` : ''}${P.heading ? `<div class=h1>${esc(P.heading)}</div>` : ''}${P.subject ? `<div class=h2>${esc(P.subject)}</div>` : ''}${P.semester && !(P.heading || '').toLowerCase().includes((P.semester || '').toLowerCase()) ? `<div>${esc(P.semester)}</div>` : ''}${[P.date,P.version_label].filter(Boolean).map(x=>`<div>${esc(x)}</div>`).join('')}</div>
   <div class=tm><b>Time: ${esc(P.duration)}</b><b>Max. Marks: ${esc(P.max_marks ?? '')}</b></div>${P.instructions ? `<div class=ins>Note: ${paperText(P,'instructions',esc(P.instructions))}</div>` : ''}`
 }
 function qtext(r) {
@@ -758,8 +944,8 @@ function blocks() {
       const or = (view === 0 || (view===1 && s.paper.translate_key)) && ({gu:'અથવા',hi:'अथवा'})[languageCode()]
       pre += `<tr class=or><td colspan=${3+academicColumns().length}>${or ? or + (s.paper.language.endsWith('-en') ? ' / OR' : '') : 'OR'}</td></tr>`
     }
-    const ans = v === 'key' ? (r.steps || []).map((x, k) => `<div class=step>${k + 1}. ${paperText(x,'answer',esc(x.answer))} ${x.formula ? tex(x.formula) : ''} <b>[${x.marks}]</b></div>`).join('') || '<div class="step pending">Answer pending</div>' : ''
-    out.push({ tr: pre + `<tr class="q ${i === cur ? 'cur' : ''}" data-i=${i}><td>${r.q !== pq ? esc(s.layout.prefix??'Q.') + esc(r.q) : ''}</td><td class=c>${r.part ? esc(r.part) + '.' : ''}</td><td>${qtext(r)}${ans}</td>${academicColumns().map(x=>'<td class=c>'+esc(x[2](r))+'</td>').join('')}</tr>` })
+    const ans = v === 'key' ? (r.steps || []).map((x, k) => `<div class=step>${k + 1}. ${paperText(x,'answer',esc(x.answer))} ${x.formula ? tex(x.formula) : ''} <b>[${x.marks}]</b>${sourceLine(x)}</div>`).join('') || '<div class="step pending">Answer pending</div>' : ''
+    out.push({ tr: pre + `<tr class="q ${i === cur ? 'cur' : ''}" data-i=${i}><td>${r.q !== pq ? esc(s.layout.prefix??'Q.') + esc(r.q) : ''}</td><td class=c>${r.part ? esc(r.part) + '.' : ''}</td><td>${qtext(r)}${ans}${v==='key'?keyFigure(r):''}</td>${academicColumns().map(x=>'<td class=c>'+esc(x[2](r))+'</td>').join('')}</tr>` })
     pm = r.module; pq = r.q
   })
   return out
@@ -777,15 +963,18 @@ function paginate() {
     const html = rows => (first ? head : '') + `<table class=qt>${cols}${thead}${rows.join('')}</table>`
     for (const b of bl) {
       inner.innerHTML = html([...curRows, b.tr])
-      if (inner.scrollHeight > limit && curRows.length) { pages.push(html(curRows)); first = false; curRows = [b.tr] } else curRows.push(b.tr)
+      if ((inner.scrollHeight > limit || forceBreak(b.tr)) && curRows.length) { pages.push(html(curRows)); first = false; curRows = [b.tr] } else curRows.push(b.tr)
     }
     pages.push(html(curRows))
   } else {
     let acc = head
-    for (const b of bl) { inner.innerHTML = acc + b; if (inner.scrollHeight > limit && acc !== head) { pages.push(acc); acc = b } else acc += b }
+    for (const b of bl) { inner.innerHTML = acc + b; if ((inner.scrollHeight > limit || forceBreak(b)) && acc !== head) { pages.push(acc); acc = b } else acc += b }
     pages.push(acc)
   }
+  function forceBreak(html){return s.rows[html.match(/data-i="(\d+)"/)?.[1]]?.page_break}
+  const overflow=pages.some(content=>{inner.innerHTML=content;return inner.scrollHeight>limit+1||inner.scrollWidth>inner.clientWidth+1})
   meas.remove()
+  if(overflow)toast('Page overflow detected. Reduce font size or split the question.')
   return pages
 }
 function footerText(n, t) { const L = s.layout; return esc((n<t && L.continuation ? L.continuation+'  ':'')+(L.footer || '')) + (L.page_numbering ? '  ' + esc(L.page_numbering).replace('{n}', n).replace('{total}', t) : '') }

@@ -1,5 +1,8 @@
 """Local Ollama client, model discovery, GPU status and a real readiness test."""
 import json, os, re, subprocess, threading, time, urllib.request, urllib.error
+from contextvars import ContextVar
+
+job_model = ContextVar('job_model', default=None)
 
 HOST = 'http://' + os.environ.get('OLLAMA_HOST', '127.0.0.1:11434').replace('http://', '').rstrip('/')
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -107,7 +110,7 @@ def test_inference(model=None):
 
 
 def generate_json(prompt, model=None, num_predict=1100, temperature=0.3, timeout=300, schema=None):
-    model = model or pick_model(models())
+    model = job_model.get() or model or pick_model(models())
     if not model:
         raise OllamaError('No installed chat model found.')
     with _lock:

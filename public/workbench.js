@@ -2,19 +2,41 @@
 function layoutOptions(){
   const l=s.layout
   const check=(k,label)=>`<label><input type=checkbox ${l[k]?'checked':''} onchange="s.layout.${k}=this.checked;dirty(['layout']);drawPreview()"> ${label}</label>`
-  const setting=(k,label,value,type='text')=>field(label,l[k]??value,`s.layout.${k}=this.value;dirty(['layout']);drawPreview()`,type)
-  return `<details><summary>Student details, signatures and formatting</summary><div class="grid g3">
+  const setting=(k,label,value,type='text')=>field(label,l[k]??value,`s.layout.${k}=this.value;dirty(['layout']);drawPreview()`,type,type==='number'?(k==='spacing'?'min=1 max=3 step=0.05':k==='logo_width'?'min=8 max=80':'min=0 max=20 step=1'):'')
+  return `<details open><summary>Student details, signatures and formatting</summary><div class="grid g3">
     ${field('College',s.paper.college,"s.paper.college=this.value;dirty(['paper']);drawPreview()")}
+    ${setting('logo_width','Logo width (8–80 mm)',30,'number')}
+    <label>Logo position<select onchange="s.layout.logo_align=this.value;dirty(['layout']);drawPreview()">${['center','left','right'].map(x=>`<option ${l.logo_align===x?'selected':''}>${x}</option>`).join('')}</select></label>
+    <div style="grid-column:1/-1">Drag into print order<div class=row>${identityOrder().map((x,i)=>`<button draggable=true ondragstart="event.dataTransfer.setData('text/plain','${i}')" ondragover="event.preventDefault()" ondrop="moveIdentifier(event,${i})">↕ ${x}</button>`).join('')}</div></div>
     ${field('Language heading',s.paper.version_label,"s.paper.version_label=this.value;dirty(['paper']);drawPreview()")}
     ${['Seat','Roll','Registration'].map(k=>setting(k.toLowerCase(),k+' boxes (0 hides)',0,'number')).join('')}
     ${check('student_sign','Student signature')}${check('invigilator','Invigilator signature')}
     ${setting('prefix','Question prefix','Q-')}${setting('spacing','Line spacing',1.19,'number')}${setting('continuation','Continuation label','')}
-    ${check('hide_marks','Hide marks column')}${check('hide_bl','Hide Bloom column')}${check('hide_co','Hide CO column')}${check('show_po','Show PO')}${check('show_pso','Show PSO')}
-  </div><small>Disable the scanned instructions panel to replace its printed boxes with editable ones.</small></details>`
+    ${check('hide_marks','Hide marks column')}${paperStyle()==='table'?` ${check('hide_bl','Hide Bloom column')}${check('hide_co','Hide CO column')}${check('show_po','Show PO')}${check('show_pso','Show PSO')}`:''}
+  </div><small>${paperStyle()==='original'&&l.use_panel!==false&&(l.custom_panel||s.template?.artwork?.panel)?'The scanned panel includes fixed text and boxes. Turn it off above to remove them.':''} ${paperStyle()!=='table'?'Choose Table to configure Bloom and outcome columns.':''}</small></details>`
+}
+function headerLogo(){
+  const l=s.layout
+  if(!l.logo)return ''
+  const side=['left','center','right'].includes(l.logo_align)?l.logo_align:'center'
+  const size='width:'+Math.max(8,Math.min(80,+l.logo_width||30))+'mm;max-height:none'
+  return `<div style="text-align:${side}"><img style="${size}" src="${esc(l.logo)}"></div>`
+}
+function identityOrder(){
+  const keys=['Seat','Roll','Registration']
+  return [...new Set([...(s.layout.identity_order||[]),...keys])].filter(x=>keys.includes(x))
+}
+function moveIdentifier(event,i){
+  event.preventDefault()
+  const order=identityOrder(),from=Number(event.dataTransfer.getData('text/plain'))
+  if(!order[from])return
+  order.splice(i,0,order.splice(from,1)[0]);s.layout.identity_order=order
+  dirty(['layout']);renderLeft();drawPreview()
+  document.querySelectorAll('#left details').forEach(d=>{if(d.querySelector('[draggable]'))d.open=true})
 }
 function extraIdentity(){
   const l=s.layout
-  const boxes=['Seat','Roll','Registration'].map(k=>{
+  const boxes=identityOrder().map(k=>{
     const n=Math.min(20,Math.max(0,Math.floor(+l[k.toLowerCase()]||0)))
     return n?`<div class=usnrow><span class=usn>${k} No. <span>${'<i></i>'.repeat(n)}</span></span></div>`:''
   }).join('')
@@ -26,20 +48,23 @@ function academicColumns(){
   const po=(r,k)=>(r.po||[]).map(x=>x.code).filter(x=>x?.startsWith(k)).join(', ')
   return [[!l.hide_marks,c.m||'M',r=>r.marks],[!l.hide_bl,c.l||'L',r=>r.bl],[!l.hide_co,c.c||'C',r=>r.co],[l.show_po,'PO',r=>po(r,'PO')],[l.show_pso,'PSO',r=>po(r,'PSO')]].filter(x=>x[0])
 }
-const types = ['Theory','MCQ','Numerical','Problem / query','Case study','Derivation','Short answer','Fill in the blank','True or false','Matching','Essay','Dialogue','Short note','Language exercise','Practical task','Observation','Result','Viva']
+const types = ['Theory','Situation-based','MCQ','Numerical','Programming','Grammar','Problem / query','Case study','Derivation','Short answer','Fill in the blank','True or false','Matching','Essay','Dialogue','Short note','Language exercise','Practical task','Observation','Result','Viva']
 const projectPath = path => '/api/p/'+s.id+'/'+path
 const action = (label,fn) => btn(label,fn)
 const doneButton = () => action('Close','closeModal()')
 let libraryEntries=[], draftPattern, editingTemplate
 function projectTools() {
   const j=s.job
-  if(j?.running) return `<div class=note>${Math.round(Date.now()/1000-(j.started_at||Date.now()/1000))}s elapsed · ${esc(s.rows[j.current]?.topic)} · ${s.rows.filter(x=>x.status==='review').length} for review · ${esc(health?.gpu?.name||'Local AI')}</div>`
+  if(j?.running) {
+    const elapsed=Math.round(Date.now()/1000-j.started_at), n=j.done+j.failed
+    return `<div class=note>${action('Agent activity','agentPanel()')} Set ${esc(j.set||s.active_set||'A')} · ${esc(s.rows[j.current]?.label)} · ${esc(j.stage)} · ${n}/${j.total} · ${elapsed}s elapsed · ${n?Math.round(elapsed*(j.total-n)/n)+'s remaining':'Estimating'} · ${esc(s.rows[j.current]?.topic)} · ${esc(health?.gpu?.name||'Local AI')}</div>`
+  }
   return `<div class=row style="margin-bottom:12px">
     ${action('Structure builder','openBuilder()')}${action('Template library','openLibrary()')}
     ${action('AI pattern review','inspectPattern()')}${action('Preflight','readiness()')}
-    ${action('Quality report','qualityReport()')}
+    ${action('Quality report','qualityReport()')}${btn('Faculty tools','faculty()','layers','blue')}
     ${s.rows?.length ? ['A','B','C'].map(k=>btn('Set '+k,`switchSet('${k}')`,'',k===(s.active_set||'A')?'blue':'')).join('') : ''}
-    ${s.rows?.some(x=>x.pending_task)?action('Resume unfinished','resumeTasks()'):''}</div>`
+    ${[s.rows||[],...Object.values(s.other_sets||{})].some(rows=>rows.some(x=>x.pending_task))?action('Resume unfinished','resumeTasks()'):''}</div>`
 }
 async function saved() {
   await flush()
@@ -60,8 +85,11 @@ async function resumeTasks(){
 async function readiness(){
   await saved()
   const r=await api(projectPath('generation/preflight'))
-  modal(`<h2>Generation readiness</h2><p>${r.passages} indexed passages</p><p>${esc(r.errors.join(' · ')||'Structure checks passed')}</p><p>Weak or missing references — ${esc(r.weak.join(', ')||'None')}</p>${doneButton()}`)
+  panel('Generation readiness',`<p>${r.passages} indexed passages</p><p>${esc(r.errors.join(' · ')||'Structure checks passed')}</p>
+    <p>Weak or missing references — ${esc(r.weak.join(', ')||'None')}</p>
+    ${r.academic.map(x=>`<div class=row>${esc(x.message)} ${action('Review',`reviewSlot(${x.index})`)}</div>`).join('')}`)
 }
+function reviewSlot(i){closeModal();cur=i;tab=4;step='editor';renderProject()}
 async function inspectPattern(){
   toast('Reviewing extracted lines with local AI…')
   const r=await api(projectPath('pattern/analyze'),{})
@@ -138,7 +166,7 @@ function builder(){
   ${b.rows.map((r,i)=>{
     const ref='draftPattern.rows['+i+']'
     const cell=k=>`<td><input style="width:${['q','part','marks'].includes(k)?55:100}px" value="${esc(r[k])}" onchange="${ref}.${k}=${k==='marks'?'+':''}this.value"></td>`
-    return `<tr>${['q','part','section','group','option'].map(cell).join('')}
+    return `<tr draggable=true ondragstart="event.dataTransfer.setData('text/plain','${i}')" ondragover="event.preventDefault()" ondrop="dropSlot(event,${i})">${['q','part','section','group','option'].map(cell).join('')}
     <td><input type=number style="width:56px" value="${esc(b.attempts[r.group]??1)}" onchange="draftPattern.attempts[${ref}.group]=+this.value;builder()"></td>
     ${cell('marks')}<td><select style="width:130px" onchange="${ref}.qtype=this.value">${options(r.qtype)}</select></td>
     <td><input type=checkbox ${r.after_or?'checked':''} onchange="${ref}.after_or=this.checked"></td>

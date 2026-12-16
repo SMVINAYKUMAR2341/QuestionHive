@@ -29,8 +29,14 @@ app = FastAPI(title='Question Hive')
 ALLOWED = {'127.0.0.1:8765', 'localhost:8765'}
 
 
+@contextmanager
 def db():
-    return sqlite3.connect(DATA / 'studio.db', timeout=30)
+    connection = sqlite3.connect(DATA / 'studio.db', timeout=30)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
 with db() as c:
@@ -40,6 +46,10 @@ with db() as c:
 
 LOCKS = {}
 JOBS = {}
+import studio_v3 as v3
+import examplan
+import supervisor
+generation_gate = threading.RLock()
 
 
 def lock(id):
@@ -131,7 +141,7 @@ def projects():
             rows = s.get('rows', [])
             out.append(dict(id=s['id'], title=s.get('title', ''), subject=s.get('paper', {}).get('subject', ''), code=s.get('paper', {}).get('code', ''),
                             rows=len(rows), done=sum(1 for r in rows if r.get('question')), failed=sum(1 for r in rows if r.get('status') == 'failed'),
-                            stage=s.get('processing', {}).get('stage', ''), confirmed=s.get('template', {}).get('confirmed', False),
+                            stage=s.get('paper',{}).get('workflow') or s.get('processing', {}).get('stage', ''), confirmed=s.get('template', {}).get('confirmed', False),
                             chunks=s.get('chunks', 0), files=s.get('files', []), events=s.get('events', [])[-20:], version=s.get('version', 1)))
     return out
 
@@ -227,10 +237,13 @@ def process_project(id):
             for f in sorted(folder.glob('source*')):
                 chapter = ''
                 orig = next((x['original'] for x in s['files'] if x['name'] == f.name), f.name)
-                for j, t in enumerate(text_pages(f)):
+                for j, t in enumerate(v3.clean_pages(text_pages(f))):
                     heading = re.search(r'(?im)^\s*((?:chapter|unit|module)\s+[\dIVX]+\b[^\n]{0,80})', t[:500])
                     if heading:
                         chapter = heading[1].strip()
+                    sub = re.search(r'(?im)^\s*((?:\d+(?:\.\d+)+\s+|definition\b|example\b|exercises\b)[^\n]{0,65})',t)
+                    if sub:
+                        t = sub[1]+' — '+t
                     words = t.split()
                     for k in range(0, len(words), 185):
                         c.execute('insert into chunks values(?,?,?)', (id, f'{orig} - page {j + 1}' + (' · ' + chapter if chapter else ''), ' '.join(words[k:k + 220])))
@@ -325,23 +338,42 @@ def pattern_from(res, paper):
 
 def past_examples(id):
     s = load(id); folder = DATA / id
-    lines = []
     tpl = next(folder.glob('template.*'), None)
     tdig = hashlib.sha1(tpl.read_bytes()).hexdigest() if tpl else ''
+    records = []
     for f in sorted(folder.glob('past*')):
-        if tpl and hashlib.sha1(f.read_bytes()).hexdigest() == tdig:
-            lines += [x['text'] for x in s.get('template', {}).get('items', [])]
+        if f.suffix.lower() not in ('.pdf','.docx','.txt','.jpg','.jpeg','.png'):
             continue
+        items = []
+        year = ''
         try:
-            if f.suffix.lower() in ('.pdf', '.docx'):
-                r = docengine.analyze(f, cache_path=folder / (f.stem + '_ocr.json'))
-                lines += [x['text'] for x in r.get('items', [])]
-            if not lines:
-                lines += [l for t in text_pages(f) for l in t.splitlines() if len(l) > 25]
+            if tpl and hashlib.sha1(f.read_bytes()).hexdigest() == tdig:
+                items = s.get('template',{}).get('items',[])
+                date=s.get('template',{}).get('header',{}).get('date','')
+            elif f.suffix.lower() in ('.pdf','.docx'):
+                parsed = docengine.analyze(f, cache_path=folder/(f.stem+'_ocr.json'))
+                date=parsed.get('header',{}).get('date','')
+                items=parsed.get('items',[])
+            else:
+                date=''
+            found=re.search(r'\b(?:19|20)\d{2}\b',str(date))
+            year=found[0] if found else ''
         except Exception as e:
-            log.warning('Past paper %s: %s', f.name, e)
+            log.warning('Past paper %s: %s',f.name,e)
+        try:
+            if not items:
+                items = [dict(text=l,page=i) for i,t in enumerate(text_pages(f)) for l in t.splitlines() if len(l)>25]
+            for item in items:
+                if item.get('text'):
+                    name=next((x['original'] for x in s['files'] if x['name']==f.name),f.name)
+                    records.append(dict(source=name,year=year,text=item['text'],page=item.get('page'),marks=item.get('marks'),
+                                        kind=item.get('qtype'),level=item.get('bl'),group=item.get('group'),
+                                        choice=item.get('choice_kind'),alternative=bool(item.get('after_or'))))
+        except Exception as e:
+            log.warning('Past paper text %s: %s',f.name,e)
     with edit(id) as s:
-        s['past_lines'] = lines[:300]
+        s['past_records']=records
+        s['past_lines']=list(dict.fromkeys(x['text'] for x in records))
 
 
 @app.get('/api/p/{id}')
@@ -349,6 +381,11 @@ def get_project(id: str):
     s = load(id)
     s.pop('syllabus_text', None)
     s['job'] = JOBS.get(id)
+    if not (s['job'] or {}).get('running'):
+        for rows in v3.sets(s).values():
+            for r in rows:
+                if r.get('pending_task') and r.get('status') in ('queued','retrieving','generating','reviewing','answering'):
+                    r['status']='review' if r.get('question') else 'pending'
     return s
 
 
@@ -403,7 +440,7 @@ def update(id: str, body: dict = Body(...)):
             if len(other)!=len(s['rows']):
                 raise ValueError('Set sizes differ. Keep the shared structure unchanged.')
             for src,dest in zip(s['rows'],other):
-                for key in ('marks','topic','module','bl','difficulty','qtype','group','option','co','po'):
+                for key in ('marks','topic','module','bl','difficulty','difficulty_manual','qtype','scenario','group','option','co','po'):
                     if key in src and src[key]!=dest.get(key):
                         dest[key]=src[key]
                         if dest.get('question'):
@@ -415,7 +452,12 @@ def update(id: str, body: dict = Body(...)):
 @app.delete('/api/p/{id}')
 def delete_project(id: str):
     load(id)
+    if JOBS.get(id,{}).get('running'):
+        raise ValueError('Stop generation before deleting a paper.')
     with db() as c:
+        c.execute('DELETE FROM job_tasks WHERE uid IN (SELECT uid FROM generation_jobs WHERE pid=?)',(id,))
+        for table in ('generation_jobs','revisions','reviews','question_usage'):
+            c.execute(f'DELETE FROM {table} WHERE pid=?',(id,))
         c.execute('delete from projects where id=?', (id,)); c.execute('delete from chunks where id=?', (id,))
     shutil.rmtree(DATA / id, ignore_errors=True)
     return dict(ok=True)
@@ -734,7 +776,11 @@ def suggest_co(id: str, i: int):
 def gen_context(s):
     with db() as c:
         rows = c.execute('select source,content from chunks where id=?', (s['id'],)).fetchall()
-    return dict(index=generator.Index(rows), analysis=s['analysis'], past_lines=s.get('past_lines', []))
+    index = generator.Index(rows)
+    index.preference = s.get('paper', {}).get('preferred_chapter', '')
+    index.topic_preferences = s.get('paper',{}).get('topic_preferences',{})
+    index.reviewer = s.get('paper', {}).get('ai_reviewer', True)
+    return dict(index=index, analysis=s['analysis'], past_lines=s.get('past_lines', []))
 
 
 def co_text(s, codes):
@@ -744,94 +790,124 @@ def co_text(s, codes):
 
 def run_job(id, indices, answer_only):
     job = JOBS[id]
+    token = llm.job_model.set(job['model'])
     try:
         s = load(id)
         ctx = gen_context(s)
+        director = supervisor.Supervisor(job,ctx)
+        director.prepare(s)
+        v3.checkpoint(db,id,job)
         job['log'].append('Indexed %d reference passages' % len(ctx['index'].rows))
-        for i in indices:
+        for target, i in indices:
             if job.get('cancel'):
                 job['log'].append('Cancelled by user'); break
+            job['set'] = target
+            ctx['variant'] = target
             job['current'] = i
             s = load(id)
+            v3.focus(s, target)
             r = s['rows'][i]
+            answer_only = r.get('pending_task') == 'answer'
             label = r['label']
+            job['log'].append(f'Set {target} · {label}')
+            ctx['retry'] = lambda msg: job['log'].append(f'{label} · {msg}')
+            v3.checkpoint(db, id, job)
 
             def stage(st, i=i):
                 with edit(id) as s2:
+                    v3.focus(s2, target)
                     s2['rows'][i]['status'] = st
                     s2['rows'][i]['rev'] = s2['rows'][i].get('rev', 0) + 1
+                    v3.focus(s2, job['active'])
                 job['stage'] = st
             try:
-                # outcomes: keep printed/faculty codes, otherwise suggest from statements
-                codes = [c for c in r.get('co', '').replace(' ', '').split(',') if c]
-                if not codes:
-                    mod_cos = [c for x in s['rows'] if x['module'] == r['module'] and x.get('co_printed') for c in x['co'].split(', ')]
-                    sug = coengine.suggest_cos(s['catalog'], ' '.join([r.get('topic', ''), r.get('original', '')]), r.get('bl', ''), mod_cos, top=1)
-                    codes = [x['code'] for x in sug]
-                if not r.get('bl'):
-                    r['bl'] = 'L2'
+                spec = director.blueprint(s,r)
+                ctx['plan'] = spec
+                codes = spec['codes']
+                r['bl'] = spec['level']
+                job['log'].append(f"{label} · {spec['topic']} · {', '.join(codes) or 'No CO statement'}")
                 ctx['avoid'] = [x['question'] for k, x in enumerate(s['rows']) if x.get('question') and k != i]
                 ctx['avoid'].extend(x['question'] for other in s.get('other_sets', {}).values()
                                     for x in other if x.get('question'))
                 ctx['avoid_module'] = [x['question'] for k, x in enumerate(s['rows']) if x.get('question') and k != i and x['module'] == r['module']]
                 ctx['co_text'] = co_text(s, codes)
-                try:
-                    res = generator.generate_slot(r, ctx, answer_only=answer_only, on_stage=stage)
-                except ValueError as first:
-                    # Recovery: one more try on the next-best syllabus topic not used elsewhere in the module
-                    if answer_only or r.get('manual_topic') or s.get('other_sets'):
-                        raise
-                    a = s['analysis'].get(r['module'], {})
-                    used = [x.get('topic') for k, x in enumerate(s['rows']) if k != i and x['module'] == r['module']] + [r.get('topic')]
-                    alt = generator.best_topic(r.get('original', ''), a.get('topics', []), used, a.get('detail'))
-                    if not alt or alt in used:
-                        raise
-                    job['log'].append(f'{label}: "{r.get("topic")}" failed ({str(first)[:120]}); retrying with topic "{alt}"')
-                    old = r.get('topic')
-                    r['topic'] = alt
-                    res = generator.generate_slot(r, ctx, answer_only=False, on_stage=stage)
-                    res['issues'].append(f'Topic changed from "{old}" to "{alt}" after the first topic failed. Confirm the topic.')
-                    res['status'] = 'review'
+                res = director.draft(s,r,answer_only,stage)
+                director.check()
                 with edit(id) as s2:
+                    v3.focus(s2, target)
                     row = s2['rows'][i]
+                    if row.get('locked') or row.get('status')=='validated' or row.get('question') != r.get('question'):
+                        raise ValueError('Question changed during generation. Review before retrying.')
+                    if res.get('translations'):
+                        row.setdefault('translations',{}).update(res['translations'])
+                    row.pop('answerDiagram',None)
+                    for field,(code,entry) in res.get('headings',{}).items():
+                        owner=s2['paper'] if field=='instructions' else row
+                        if owner.get(field)==entry['source'] and not languages.current(owner,field,code):
+                            key='translations' if field=='instructions' else 'translations_'+field
+                            owner.setdefault(key,{})[code]=entry
                     row.update(question=res['question'], steps=res['steps'], refs=res['refs'], topic=res['topic'], status=res['status'], issues=res['issues'],
                                error='', bl=r['bl'], gen=res['meta'], rich='' if not answer_only else row.get('rich', ''))
                     row.pop('pending_task', None)
-                    if not row.get('co'):
+                    if not answer_only:
+                        row.pop('edited',None)
+                    v3.focus(s2, job['active'])
+                    if not row.get('co') and codes:
                         row['co'] = ', '.join(codes); row['co_suggested'] = True
                     row['po'] = coengine.links_for(s2['catalog'], [c.strip() for c in row['co'].split(',')], s2.get('approved'))
+                    row['gen']['fingerprint'] = examplan.fingerprint(row)
                     row['rev'] = row.get('rev', 0) + 1
                     s2['events'].append([time.strftime('%Y-%m-%d %H:%M:%S'), label, res['meta']['model'], ('Answer' if answer_only else 'Question') + f' {res["meta"]["ms"]} ms'])
                 job['done'] += 1
                 job['log'].append(f'{label}: {res["status"]} ({res["meta"]["ms"]} ms, {res["meta"]["tokens"]} tokens)')
             except Exception as e:
+                if isinstance(e,supervisor.Cancelled):
+                    raise
                 msg = str(e)[:400]
                 with edit(id) as s2:
+                    v3.focus(s2, target)
                     s2['rows'][i].update(status='failed', error=msg)
                     s2['rows'][i]['rev'] = s2['rows'][i].get('rev', 0) + 1
+                    v3.focus(s2, job['active'])
                 job['failed'] += 1
                 job['log'].append(f'{label}: failed - {msg}')
                 log.warning('Generation %s %s failed: %s', id, label, msg)
                 if isinstance(e, llm.OllamaError) and 'Cannot reach' in msg:
                     job['log'].append('Stopped: Ollama is not reachable.'); break
             finally:
-                job['pending'] = [k for k in job['pending'] if k != i]
+                unfinished = v3.sets(load(id))[target][i].get('pending_task')
+                job['tasks'][f'{target}.{i}'] = ('pending' if job.get('cancel') else 'failed') if unfinished else 'done'
+                job['pending'] = [int(k.split('.')[1]) for k,v in job['tasks'].items()
+                                  if k.startswith(job['active']+'.') and v=='queued']
+                v3.checkpoint(db, id, job)
+        director.finish(load(id),export_problems)
+    except supervisor.Cancelled:
+        job['log'].append('Cancelled. Unfinished slots can be resumed.')
     except Exception as e:
         job['log'].append('Job failed: ' + str(e)[:300])
         log.error(traceback.format_exc())
     finally:
+        llm.job_model.reset(token)
         with edit(id) as state:
-            for r in state['rows']:
-                if r.get('pending_task') and r['status'] in ('queued','retrieving','generating'):
+            for r in (row for rows in v3.sets(state).values() for row in rows):
+                if r.get('pending_task') and r['status'] in ('queued','retrieving','generating','reviewing','answering'):
                     r.update(status='review' if r.get('question') else 'pending', rev=r.get('rev',0)+1)
         job['pending'] = []
         job['running'] = False
         job['current'] = None
         job['finished'] = time.strftime('%H:%M:%S')
+        v3.checkpoint(db, id, job)
 
 
 @app.post('/api/p/{id}/generate')
 def generate(id: str, body: dict = Body(default={})):
+    with generation_gate, lock(id):
+        if any(j.get('running') for j in JOBS.values()):
+            raise ValueError('A generation job is running. Wait for completion or stop it first.')
+        return start_generation(id, body)
+
+
+def start_generation(id, body):
     s = load(id)
     if (JOBS.get(id) or {}).get('running'):
         raise ValueError('Generation is already running for this paper.')
@@ -848,7 +924,7 @@ def generate(id: str, body: dict = Body(default={})):
         idx = [i for i, r in enumerate(rows) if r.get('status') == 'failed' and not r.get('figure')]
         if idx:
             answer_only=rows[idx[0]].get('pending_task')=='answer'
-            idx=[i for i in idx if (rows[i].get('pending_task')=='answer')==answer_only]
+            # Each row keeps its own task type when a failed batch is retried.
     else:
         idx = [int(i) for i in body.get('rows', [])]
         for i in idx:
@@ -856,6 +932,8 @@ def generate(id: str, body: dict = Body(default={})):
                 raise ValueError('Invalid question index')
             if answer_only and not rows[i].get('question', '').strip():
                 raise ValueError(rows[i]['label'] + ': enter the question text before generating its answer.')
+    if mode in ('batch','resume'):
+        idx = list(range(len(rows)))
     if not idx:
         raise ValueError('Nothing to generate: every non-figure slot already has a question. Use Regenerate on a single question.' if mode == 'all'
                          else 'No failed questions to retry.')
@@ -865,18 +943,18 @@ def generate(id: str, body: dict = Body(default={})):
     if not st['model']:
         raise ValueError('No Ollama chat model installed.')
     with edit(id) as s:
-        if any(not s['rows'][i].get('topic') and not s['rows'][i].get('module') for i in idx):
+        if any(not s['rows'][i].get('topic') for i in idx):
             s['analysis'] = generator.analyze_modules(s.get('mods', {}))
             generator.allocate_topics([s['rows'][i] for i in idx], s['analysis'])
-        if any(not s['rows'][i].get('topic') and not s['rows'][i].get('module') for i in idx):
+        if any(not s['rows'][i].get('topic') and not s['rows'][i].get('question') for i in idx):
             raise ValueError('No usable syllabus topics found. Add topics in Syllabus or enter a topic for each question.')
-        for i in idx:
-            s['rows'][i]['pending_task'] = 'answer' if answer_only else 'question'
-            s['rows'][i]['status'] = 'queued'; s['rows'][i]['error'] = ''
-            s['rows'][i]['rev'] = s['rows'][i].get('rev', 0) + 1
-    JOBS[id] = dict(running=True, total=len(idx), done=0, failed=0, pending=list(idx), current=None, stage='', log=[f'Model {st["model"]}'],
+        replace = mode=='rows' and len(idx)==1 and not answer_only and body.get('replace_edited') is True
+        tasks = v3.prepare(s, mode, idx, answer_only,replace_edited=replace)
+    JOBS[id] = dict(running=True, active=s.get('active_set','A'), uid=uuid.uuid4().hex, tasks={f'{k}.{i}':'queued' for k,i in tasks},
+                    total=len(tasks), done=0, failed=0, pending=list(idx), current=None, stage='', log=[f'Model {st["model"]}'],
                     started=time.strftime('%H:%M:%S'), started_at=time.time(), mode=mode, model=st['model'])
-    threading.Thread(target=run_job, args=(id, idx, answer_only), daemon=True).start()
+    v3.checkpoint(db, id, JOBS[id])
+    threading.Thread(target=run_job, args=(id, tasks, answer_only), daemon=True).start()
     return JOBS[id]
 
 
@@ -942,10 +1020,31 @@ def export_problems(s, view):
                 probs.append(f'{label}: translation missing or out of date.')
             elif not languages.entry_for(item,field,code).get('reviewed'):
                 probs.append(f'{label}: review the translation.')
+            elif sorted(re.findall(r'\d+',item[field])) != sorted(re.findall(r'\d+',languages.current(item,field,code))):
+                probs.append(f'{label}: numbers differ in translation.')
     probs += [i['text'] for i in markcalc.audit(s)['issues'] if i['level'] == 'error']
     for r in s['rows']:
         if not (r.get('question') or '').strip():
             probs.append(f"{r['label']}: question text is missing" + (' (figure question, enter it manually)' if r.get('figure') else '.'))
+        trace = r.get('gen') or {}
+        if r.get('qtype')=='MCQ' and not generator.valid_mcq(r):
+            probs.append(r['label']+': provide four distinct options and one matching correct answer.')
+        if r.get('status')=='failed' or r.get('pending_task'):
+            probs.append(r['label']+': generation unfinished. Resolve the failed or pending task.')
+        if trace.get('plan'):
+            try:
+                current_plan=examplan.plan(s,r)
+                if current_plan['outcomes']!=trace['plan']['outcomes'] and r.get('status')!='validated':
+                    probs.append(r['label']+': the assigned outcome has changed. Review alignment.')
+            except ValueError as exc:
+                probs.append(str(exc))
+            if not any(examplan.aligned(r.get('topic',''),text) for _,text in r.get('refs',[])):
+                probs.append(r['label']+': supporting excerpts do not cover the topic. Recheck the source.')
+            if not r.get('refs') or not r.get('steps') or any(not x.get('source') for x in r.get('steps',[])):
+                probs.append(r['label']+': missing textbook evidence.')
+            if r.get('status')!='validated' and (trace.get('fingerprint')!=examplan.fingerprint(r)
+                                                or trace.get('quality',{}).get('decision')!='Ready for faculty approval'):
+                probs.append(r['label']+': review the generation evidence and validate this question.')
         if view in ('key', 'scheme'):
             st = r.get('steps') or []
             if not st:
@@ -972,6 +1071,13 @@ def export_pdf(id: str, body: dict = Body(...)):
     probs = export_problems(s, body.get('view', 'paper'))
     if probs and not body.get('draft'):
         raise ValueError('Resolve before export: ' + ' | '.join(probs[:6]) + (f' (+{len(probs) - 6} more)' if len(probs) > 6 else ''))
+    return render_pdf(s, body)
+
+
+def render_pdf(s,body):
+    html = body['html']
+    if body.get('draft'):
+        html += '<div style="position:fixed;top:2mm;right:8mm;color:#a00;font-weight:bold">DRAFT</div>'
     exe = browser()
     if not exe:
         raise ValueError('PDF export needs Microsoft Edge or Google Chrome. Use the browser Print dialog instead.')
@@ -1015,7 +1121,7 @@ def export_docx(id: str, view: str = 'paper', draft: bool = False):
     probs = export_problems(s, view)
     if probs and not draft:
         raise ValueError('Resolve before export: ' + ' | '.join(probs[:6]) + (f' (+{len(probs) - 6} more)' if len(probs) > 6 else ''))
-    data = wordexport.build(s, view)
+    data = wordexport.build(dict(s,draft_export=draft), view)
     name = re.sub(r'[^\w-]+', '_', (s['paper'].get('code') or s['title']))[:40] + '_' + view + '.docx'
     return Response(data, media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
                     headers={'Content-Disposition': f'attachment; filename="{name}"'})
@@ -1023,6 +1129,7 @@ def export_docx(id: str, view: str = 'paper', draft: bool = False):
 
 import studio_v2
 studio_v2.register(app, sys.modules[__name__])
+v3.register(app, sys.modules[__name__])
 
 if __name__ == '__main__':
     threading.Thread(target=llm.test_inference, daemon=True).start()

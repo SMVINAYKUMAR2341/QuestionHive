@@ -32,7 +32,8 @@ def run_tesseract(png_bytes, psm=3, extra=()):
     exe = tesseract_exe()
     if not exe:
         raise RuntimeError('Tesseract OCR not found. Set TESSERACT_EXE or install Tesseract with English data.')
-    r = subprocess.run([exe, 'stdin', 'stdout', '-l', 'eng', '--psm', str(psm), *extra, 'tsv'], input=png_bytes,
+    languages = os.getenv('QH_OCR_LANG','eng')
+    r = subprocess.run([exe, 'stdin', 'stdout', '-l', languages, '--psm', str(psm), *extra, 'tsv'], input=png_bytes,
                        capture_output=True, timeout=240, env=dict(os.environ, OMP_THREAD_LIMIT='4'))
     if r.returncode:
         raise RuntimeError('Tesseract failed: ' + r.stderr.decode('utf8', 'replace')[:300])
@@ -164,8 +165,41 @@ def grid_rows(grid):
 
 
 # ------------------------------------------------------------- OCR stage 5
+def windows_words(image):
+    if os.name != 'nt' or os.getenv('QH_OCR_LANG','eng') != 'eng':
+        return []
+    try:
+        result = subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-File',
+                                 str(Path(__file__).with_name('windows_ocr.ps1'))],
+                                input=base64.b64encode(image),capture_output=True,timeout=40,check=True)
+        return [dict(w,block=901,par=0,conf=0,engine='Windows OCR')
+                for w in json.loads(result.stdout.decode('utf-8-sig'))]
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return []
+
+
+def number_conflicts(primary,secondary):
+    """Compare co-located exam fields without replacing a printed value."""
+    conflicts=[]
+    field=re.compile(r'(?:Q[.-]?|CO|L)?\d{1,3}[a-h]?|OR|ANY|ALL|attempt|compulsory|section|part|marks|hours?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve',re.I)
+    for w in primary:
+        a=w['text'].strip('().:')
+        if not field.fullmatch(a) and a.casefold() not in ('so','s0','o','i','l'):
+            continue
+        for other in secondary:
+            x=min(w['x1'],other['x1'])-max(w['x0'],other['x0'])
+            y=min(w['y1'],other['y1'])-max(w['y0'],other['y0'])
+            if x<=0 or y<=0 or x*y<.55*(w['x1']-w['x0'])*(w['y1']-w['y0']):
+                continue
+            b=other['text'].strip('().:')
+            if b and b.casefold()!=a.casefold() and (field.fullmatch(a) or field.fullmatch(b)):
+                conflicts.append(dict(primary=a,secondary=b,confidence=w.get('conf'),bbox=to_pt((w['x0'],w['y0'],w['x1'],w['y1']))))
+            break
+    return conflicts
+
+
 def ocr_page(page, cache):
-    key = f'p{page.number}'
+    key = f"v4b-{os.getenv('QH_OCR_LANG','eng')}-p{page.number}"
     if key in cache:
         return cache[key]
     gray = render_gray(page)
@@ -176,10 +210,22 @@ def ocr_page(page, cache):
     words = run_tesseract(png(clean), psm=3)
     # Retry with block mode when the page looks sparse or low confidence
     good = [w for w in words if w['conf'] > 50]
-    if len(good) < 40:
-        alt = run_tesseract(png(clean), psm=6)
-        if len([w for w in alt if w['conf'] > 50]) > len(good):
-            words = alt
+    passes = ['automatic']
+    conflicts = []
+    if len(good) < 40 or len(good)<.8*len(words):
+        def quality(items):
+            return sum(max(-20,w['conf']-45) for w in items)
+        candidates = [words]
+        for img,mode,label in [(clean,6,'block'),(gray,11,'sparse grayscale')]:
+            candidates.append(run_tesseract(png(img),psm=mode))
+            passes.append(label)
+        words = max(candidates,key=quality)
+    secondary = windows_words(png(gray))
+    if secondary:
+        passes.append('Windows OCR')
+        conflicts = number_conflicts(words,secondary)
+        if sum(w['conf']>50 for w in words)<5 and len(secondary)>len(words):
+            words = secondary
     # Sparse-text retry for the top band (logos, USN boxes and codes are often skipped by layout analysis)
     top = int(gray.shape[0] * 0.22)
     sparse = run_tesseract(png(clean[:top]), psm=11)
@@ -189,7 +235,7 @@ def ocr_page(page, cache):
         if not any(min(w['x1'], o['x1']) - max(w['x0'], o['x0']) > 0 and min(w['y1'], o['y1']) - max(w['y0'], o['y0']) > 0 for o in words):
             w['block'] = 900
             words.append(w)
-    res = dict(words=words, grid=grid, angle=float(angle), size=[int(x) for x in gray.shape], dpi=DPI)
+    res = dict(words=words, grid=grid, angle=float(angle), size=[int(x) for x in gray.shape], dpi=DPI,passes=passes,conflicts=conflicts)
     cache[key] = res
     return res
 
@@ -235,6 +281,25 @@ def lines_of(words, tol=0.55):
         ln['text'] = ' '.join(w['text'] for w in ln['words'])
     lines.sort(key=lambda l: l['cy'])
     return lines
+
+
+def reading_order(words, width):
+    """Split only when independent question sequences flank a clear gutter."""
+    mid = width / 2
+    left = [w for w in words if w['x1'] < mid]
+    right = [w for w in words if w['x0'] >= mid]
+    def anchors(items, offset):
+        return [w for w in items if w['x0'] < offset + width*.15
+                and re.match(r'^Q[.-]*\d+', w['text'], re.I)]
+    a, b = anchors(left,0), anchors(right,mid)
+    if not a or not b:
+        return lines_of(words)
+    top = min(w['y0'] for w in a+b)-4
+    if any(w['y0']>=top and w['x0'] < mid <= w['x1'] for w in words):
+        return lines_of(words)
+    return (lines_of([w for w in words if w['y0']<top]) +
+            lines_of([w for w in left if w['y0']>=top]) +
+            lines_of([w for w in right if w['y0']>=top]))
 
 
 def to_pt(b):
@@ -830,14 +895,18 @@ def analyze(path, cache_path=None, llm=None, model=None, pages_override=None):
                 o = ocr_page(p, cache)
                 words, grid = o['words'], o['grid']
                 method = 'ocr'
+                log.append('OCR passes: '+', '.join(o.get('passes',[])))
+                for conflict in o.get('conflicts',[]):
+                    log.append(f"Page {p.number+1}: check OCR number {conflict['primary']} vs {conflict['secondary']}")
                 log.append(f'Page {p.number + 1}: OCR at {DPI} DPI, deskew {o["angle"]:.2f} deg, {len(words)} words, {len(grid["ys"])} horizontal rules')
             except Exception as err:
                 words, grid, method = [], None, 'failed'
                 log.append(f'Page {p.number + 1}: OCR failed: {err}')
-        lines = lines_of(words)
+        lines = reading_order(words,p.rect.width*SCALE)
         text = '\n'.join(l['text'] for l in lines)
         page_words.append(words); page_lines.append(lines); texts.append(text); grids.append(grid)
         res['pages'].append(dict(index=p.number, width=round(p.rect.width, 2), height=round(p.rect.height, 2), method=method,
+                                 conflicts=o.get('conflicts',[]) if method=='ocr' else [],
                                  chars=len(text), conf=round(float(np.mean([w['conf'] for w in words])) if words else 0, 1)))
     if cache_path:
         Path(cache_path).write_text(json.dumps(cache), 'utf8')
