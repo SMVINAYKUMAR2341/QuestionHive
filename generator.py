@@ -86,7 +86,10 @@ class Index:
     def __init__(self, rows):
         self.rows = rows
         self.vec = TfidfVectorizer(stop_words='english', ngram_range=(1, 2), sublinear_tf=True, max_df=0.6, min_df=1)
-        self.X = self.vec.fit_transform([t for _, t in rows]) if rows else None
+        if len(rows) < 4:
+            self.vec.set_params(max_df=1.0)
+        self.X = self.vec.fit_transform([t + ' ' + name.partition(' · ')[2] for name, t in rows]) if rows else None
+        self.tokens = [set(norm(t).split()) for _, t in rows]
         self.mod = []
         for name, t in rows:
             m = re.search(r'(?i)\bmodule\s*[-–]?\s*(\d+)', name + ' ' + t[:200])
@@ -96,9 +99,13 @@ class Index:
         if self.X is None:
             return []
         s = (self.X @ self.vec.transform([query]).T).toarray().ravel()
+        terms = set(self.vec.build_analyzer()(query))
+        terms = {w for w in terms if ' ' not in w}
+        if terms:
+            s += np.array([.18 * len(words & terms) / len(terms) for words in self.tokens])
         if module:
             boost = np.array([0.08 if m == module else (-0.04 if m else 0) for m in self.mod])
-            s = s + boost
+            s = s + boost * (s > 0)
         idx = s.argsort()[::-1][:k]
         return [dict(source=self.rows[j][0], text=self.rows[j][1], score=round(float(s[j]), 3)) for j in idx if s[j] > min_score]
 
@@ -246,6 +253,17 @@ def build_prompt(slot, topic, heading, passages, past, avoid, co_text, answer_on
         f'Marks: {marks}. Bloom level: {bl} - {BLOOM_TEXT.get(bl, "")}',
         f'Difficulty: {slot.get("difficulty") or "Medium"}. Question type: {slot.get("qtype") or "Theory"}.',
     ]
+    formats = {
+        'Fill in the blank':'Write one sentence with exactly one _____ blank and supply the missing term in the answer.',
+        'True or false':'Start with True or false and give a statement. Start the answer with True or False and justify.',
+        'Matching':'Give numbered terms and shuffled lettered definitions. Put the pair mapping only in the key.',
+        'Numerical':'Include the input values and units in the question and show calculations in the key.',
+        'Dialogue':'Give a situation and participants. Write an example conversation in the answer.',
+        'Practical task':'Ask for one observable task and give assessment criteria in the marking steps.',
+        'Viva':'Ask one concise oral question and provide a short model response.',
+    }
+    if slot.get('qtype') in formats:
+        lines.append(formats[slot['qtype']])
     if co_text:
         lines.append('Course outcome this question supports (for alignment only; do NOT turn the outcome sentence into the question): ' + co_text)
     if slot.get('choice_kind') and slot.get('prompt_title'):
@@ -355,7 +373,9 @@ def generate_slot(slot, ctx, answer_only=False, attempts=3, on_stage=None):
             if LEAK.search(q):
                 last_err = 'The question mentions passages, references or instructions. Students never see the passages; write a normal exam question.'
                 continue
-            if max([similarity(q, a) for a in avoid_all] + [0]) > 0.6:
+            if max([similarity(q, a) for a in avoid_all] + [0]) > 0.6 or any(
+                    norm(q) == norm(a) or (len(content_words(q) & content_words(a)) >= 3 and similarity(q, a) > .78)
+                    for a in ctx.get('past_lines', [])):
                 last_err = 'The question repeats an existing question. Ask about a different aspect of the topic.'
                 continue
             outcome = ctx.get('co_text', '').split(':', 1)[-1]

@@ -858,6 +858,8 @@ def analyze(path, cache_path=None, llm=None, model=None, pages_override=None):
         return res
     # header from first selected page: everything above the first question/table row
     first = selected[0]
+    res['rule_lines'] = [dict(page=i+1,text=l['text'].strip()) for i in selected for l in page_lines[i]
+                         if re.search(r'(?i)\b(any|compulsory|answer all|attempt|section|choose|part)\b|^OR$',l['text'])][:80]
     p0 = doc[first]
     items, markers = [], []
     grouped = grouped_items(page_lines, selected)
@@ -944,6 +946,8 @@ def analyze(path, cache_path=None, llm=None, model=None, pages_override=None):
         except Exception as err:
             log.append('Stage 6 LLM interpretation skipped: ' + str(err)[:200])
     res['header'] = hdr
+    sections = [(i, line['y0']/SCALE, line['text'].strip()) for i in selected for line in page_lines[i]
+                if re.fullmatch(r'(?i)(section|part)\s*[-–:]?\s*(?:[A-H]|\d+|[IVX]+)\s*[:.)]?',line['text'].strip())]
     # assign modules by position in reading order
     seq = sorted([('m', m) for m in markers] + [('i', it) for it in items],
                  key=lambda x: (x[1]['page'], x[1].get('row_bbox', x[1]['bbox'])[1]))
@@ -960,6 +964,16 @@ def analyze(path, cache_path=None, llm=None, model=None, pages_override=None):
                 x['after_q'] = str(last_q)
             continue
         x['module'] = module
+        section = next((name for pg,y,name in reversed(sections) if (pg,y)<(x['page'],x['bbox'][1])), '')
+        if section:
+            x['section']=section
+        for pattern,kind_name in [(r'\bviva\b','Viva'),(r'^observations?\b','Observation'),
+                                  (r'^results?\b','Result'),(r'^(perform|demonstrate|experiment)\b','Practical task'),
+                                  (r'\btrue (?:or|/) false\b','True or false'),(r'^match the\b','Matching'),
+                                  (r'^derive\b','Derivation'),(r'^write an essay\b','Essay')]:
+            if re.search(pattern,x.get('text',''),re.I):
+                x.setdefault('qtype',kind_name)
+                break
         if grouped:
             out.append(x)
             last_q = int(x['q'])

@@ -51,7 +51,7 @@ def usn_boxes(container, layout, width, label=None):
         return
     if label is None:
         label = container.add_paragraph()
-    label.add_run('USN').bold = True
+    label.add_run(layout.get('id_label','USN')).bold = True
     label.paragraph_format.keep_with_next = True
     label.paragraph_format.space_after = Pt(1)
     box = container.add_table(rows=1, cols=count)
@@ -63,12 +63,31 @@ def usn_boxes(container, layout, width, label=None):
         column.width = cell.width = cell_width
 
 
+def identity(doc,s):
+    layout=s['layout']
+    for key in ('seat','roll','registration'):
+        if layout.get(key):
+            usn_boxes(doc,dict(show_usn=True,usn_boxes=key_count(layout[key]),id_label=key.title()+' No.'),160)
+    for key,name in [('student_sign','Student'),('invigilator','Invigilator')]:
+        if layout.get(key):
+            _para(doc,name+' signature ____________________')
+    if s.get('other_sets'):
+        _para(doc,'Set '+s.get('active_set','A'),True)
+
+
+def key_count(value):
+    return max(0,min(20,int(float(value or 0))))
+
+
 def header(doc, s, view='paper'):
     p, L = s['paper'], s['layout']
     al = ALIGN.get(L.get('align', 'center'), WD_ALIGN_PARAGRAPH.CENTER)
     if L.get('logo'):
         para = doc.add_paragraph(); para.alignment = al
         _image(para.add_run(), L['logo'], 60)
+    identity(doc,s)
+    if p.get('college'):
+        _para(doc,p['college'],True,12,al)
     t = doc.add_table(rows=1, cols=2)
     left, right = t.rows[0].cells
     usn_boxes(left, L, 105 - float(L.get('margin_mm') or 15), left.paragraphs[0])
@@ -88,26 +107,36 @@ def header(doc, s, view='paper'):
     rr = tm.rows[0].cells[1].paragraphs[0]; rr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     rr.add_run('Max. Marks: ' + str(p.get('max_marks') or '')).bold = True
     if p.get('instructions'):
-        text = languages.display(p, 'instructions', p) if view == 'paper' else p['instructions']
+        text = languages.display(p, 'instructions', p) if view == 'paper' or view=='key' and p.get('translate_key') else p['instructions']
         _para(doc, 'Note: ' + text, False, 10, None, True)
 
 
 def question_table(doc, s, view):
     cols = s['layout'].get('columns') or dict(m='M', l='L', c='C')
     rows = s['rows']
-    paper = s['paper'] if view == 'paper' else {}
+    paper = s['paper'] if view == 'paper' or s['paper'].get('translate_key') else {}
     code = languages.target(paper)
-    t = doc.add_table(rows=1, cols=6)
+    layout=s['layout']
+    fields=[k for k in ('marks','bl','co') if not layout.get('hide_'+k)]
+    fields.extend(k for k in ('po','pso') if layout.get('show_'+k))
+    t = doc.add_table(rows=1, cols=3+len(fields))
     _border(t)
     t.alignment = WD_TABLE_ALIGNMENT.CENTER
-    widths = [Cm(1.3), Cm(0.8), Cm(12.6), Cm(1.0), Cm(1.0), Cm(1.4)]
-    hdr = ['Q.No', '', 'Question' if view == 'paper' else 'Question and model answer', cols.get('m', 'M'), cols.get('l', 'L'), cols.get('c', 'C')]
+    widths = [Cm(1.3), Cm(.8), Cm(15.9-1.4*len(fields))]+[Cm(1.4)]*len(fields)
+    names=dict(marks=cols.get('m','M'),bl=cols.get('l','L'),co=cols.get('c','C'),po='PO',pso='PSO')
+    hdr = ['Q.No', '', 'Question' if view == 'paper' else 'Question and model answer']+[names[k] for k in fields]
     for c, h, w in zip(t.rows[0].cells, hdr, widths):
         c.text = h; c.width = w
         c.paragraphs[0].runs[0].bold = True
     prev_mod, prev_q, prev_group = None, None, None
     options = markcalc.options(rows)
+    prev_section = None
     for r in rows:
+        for field,changed in [('section',prev_section!=r.get('section')),('prompt_title',prev_group!=r.get('group'))]:
+            if changed and r.get(field):
+                row=t.add_row().cells
+                row[0].merge(row[-1]).text=languages.display(r,field,paper)
+        prev_section=r.get('section')
         if r.get('choice_kind') in ('any', 'set') and r['group'] != prev_group:
             size = len(options[r['group']])
             if size > 1:
@@ -120,19 +149,19 @@ def question_table(doc, s, view):
                 if paper.get('language', '').endswith('-en'):
                     title += ' / ' + en
                 row = t.add_row().cells
-                row[0].merge(row[5]).text = f"{r['group']} · {title}"
-        if not r.get('choice_kind') and r.get('module') and r['module'] != prev_mod:
+                row[0].merge(row[-1]).text = f"{r['group']} · {title}"
+        if not r.get('choice_kind') and not r.get('module_inferred') and r.get('module') and r['module'] != prev_mod:
             row = t.add_row().cells
-            m = row[0].merge(row[5]); m.text = 'Module - ' + r['module']
+            m = row[0].merge(row[-1]); m.text = 'Module - ' + r['module']
             m.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER; m.paragraphs[0].runs[0].bold = True
         elif r.get('after_or') and (r.get('choice_kind') or r['q'] != prev_q):
             row = t.add_row().cells
-            m = row[0].merge(row[5]); m.text = 'OR'
+            m = row[0].merge(row[-1]); m.text = 'OR'
             if code:
                 m.text = languages.LANGUAGES[code][-1] + (' / OR' if paper['language'].endswith('-en') else '')
             m.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER; m.paragraphs[0].runs[0].bold = True
         cells = t.add_row().cells
-        cells[0].text = ('Q.' + r['q']) if r['q'] != prev_q else ''
+        cells[0].text = (layout.get('prefix','Q.') + r['q']) if r['q'] != prev_q else ''
         cells[1].text = (r.get('part') or '') + ('.' if r.get('part') else '')
         cells[2].text = languages.display(r, 'question', paper) or '[Question pending]'
         if r.get('formula'):
@@ -141,8 +170,9 @@ def question_table(doc, s, view):
             _image(cells[2].add_paragraph().add_run(), r['image'], 70)
         if view == 'key' and r.get('steps'):
             for k, st in enumerate(r['steps']):
-                _para(cells[2], f'{k + 1}. {st["answer"]}  [{st["marks"]}]', size=10)
-        cells[3].text = str(r['marks']); cells[4].text = r.get('bl', ''); cells[5].text = r.get('co', '')
+                _para(cells[2], f'{k + 1}. {languages.display(st,"answer",paper)}  [{st["marks"]}]', size=10)
+        for cell,key in zip(cells[3:],fields):
+            cell.text = ', '.join(x['code'] for x in r.get('po',[]) if x['code'].startswith(key.upper())) if key in ('po','pso') else str(r.get(key,''))
         for c, w in zip(cells, widths):
             c.width = w
         prev_mod, prev_q, prev_group = r.get('module'), r['q'], r.get('group')
@@ -162,35 +192,40 @@ def exam_sheet(doc, s, width):
         if right:
             p.add_run('\t' + str(right)).bold = True
         return p
-    if art.get('banner') and art['code'] == paper.get('code') and layout.get('use_banner', True):
+    if layout.get('paper_style')!='traditional' and art.get('banner') and art['code'] == paper.get('code') and layout.get('use_banner', True):
         picture(art['banner']['src'])
     elif paper.get('code'):
         _para(doc, paper['code'], True, 12, center)
     if layout.get('logo'):
         _image(doc.add_paragraph().add_run(), layout['logo'], 50)
-    for key in ('university', 'heading', 'subject'):
+    for key in ('university', 'college', 'heading', 'subject','date'):
         if paper.get(key):
             _para(doc, paper[key], True, 12, center)
     usn_boxes(doc, layout, width)
+    identity(doc,s)
     line('Time: ' + paper['duration'] if paper.get('duration') else '', 'Total Marks: ' + str(paper.get('max_marks') or ''), True)
     panel = layout.get('custom_panel') or art.get('panel')
-    if panel and layout.get('use_panel', True):
+    if layout.get('paper_style')!='traditional' and panel and layout.get('use_panel', True):
         picture(panel['src'])
     if paper.get('instructions'):
         _para(doc, languages.display(paper, 'instructions', paper))
     code = languages.target(paper)
-    if art.get('version') and not code:
+    if paper.get('version_label'):
+        _para(doc,paper['version_label'],True,11,center)
+    elif art.get('version') and not code:
         _para(doc, 'ENGLISH VERSION', True, 11, center)
     totals = {g['group']: g for g in markcalc.audit(s)['groups']}
     prev = {}
     for r in s['rows']:
-        q = 'Q-' + r['q'] + '.   ' if prev.get('q') != r['q'] else ''
+        if r.get('section') and r.get('section')!=prev.get('section'):
+            _para(doc,languages.display(r,'section',paper),True,12,center)
+        q = layout.get('prefix','Q-') + r['q'] + '.   ' if prev.get('q') != r['q'] else ''
         if r.get('after_or'):
             text = languages.LANGUAGES[code][-1] if code else 'OR'
             if paper.get('language', '').endswith('-en'):
                 text += ' / OR'
             _para(doc, text, True, 11, center).paragraph_format.keep_with_next = True
-        title = r.get('prompt_title', '') if not code else ''
+        title = languages.display(r,'prompt_title',paper) if r.get('prompt_title') and prev.get('group')!=r.get('group') else ''
         if r.get('choice_kind') == 'any':
             group = totals[r['group']]
             n, size = group['attempt'], len(group['options'])
@@ -204,7 +239,7 @@ def exam_sheet(doc, s, width):
             q = ''
         part = r['part'] + ')  ' if r.get('part') else ''
         question = languages.display(r, 'question', paper) or '[Question pending]'
-        line(q + part + question, '' if title else r['marks'])
+        line(q + part + question, '' if title or r.get('prompt_title') else r['marks'])
         if r.get('formula'):
             _para(doc, r['formula'], italic=True)
         if r.get('image'):
@@ -223,10 +258,12 @@ def build(s, view='paper'):
     st.font.name = L.get('font_family') or 'Times New Roman'
     st.element.rPr.rFonts.set(qn('w:eastAsia'), st.font.name)
     st.font.size = Pt(float(L.get('font_size') or 12))
+    if L.get('spacing'):
+        st.paragraph_format.line_spacing=max(1.,min(3.,float(L['spacing'])))
     if view == 'paper' and languages.target(s['paper']):
         st.element.rPr.rFonts.set(qn('w:cs'), 'Nirmala UI')
     default_exam = s.get('template', {}).get('artwork', {}).get('panel') or any(r.get('choice_kind') for r in s['rows'])
-    exam = view == 'paper' and L.get('paper_style', 'exam' if default_exam else 'table') == 'exam'
+    exam = view == 'paper' and L.get('paper_style', 'exam' if default_exam else 'table') != 'table'
     if not exam:
         header(doc, s, view)
     if exam:

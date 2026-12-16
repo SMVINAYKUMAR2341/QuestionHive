@@ -155,6 +155,7 @@ function renderProject() {
   rail(); topbar()
   const head = `<div class="row between"><h1>${esc(s.title)}</h1><div class=row>${step === 'editor' ? genButtons() : ''}</div></div>${stepNav()}${processingBanner()}<div id=content></div>`
   $('page').innerHTML = head
+  if (s.processing?.done && ['template','pattern','editor'].includes(step)) $('content').insertAdjacentHTML('beforebegin','<div id=workbench>'+projectTools()+'</div>')
   ;({ documents: renderDocuments, template: renderTemplate, syllabus: renderSyllabus, outcomes: renderOutcomes, pattern: renderPattern, editor: renderEditor })[step]()
   icons()
 }
@@ -372,10 +373,13 @@ function splitMarks(g, o, val) {
   dirty(['rows']); renderPattern()
 }
 function renderBuilder() {
+  $('content').innerHTML = `<div class="card stack"><h2>Choose a paper structure</h2><div class=row>${btn('Build sections and choices','openBuilder(-1)','plus','blue')}${btn('Use a saved pattern','openLibrary()','library')}${btn('Module wizard','moduleWizard()')}</div></div>`
+}
+function moduleWizard() {
   const b = s._builder ||= { modules: 5, perModule: 2, parts: '10+10', rule: 'per_module', max: 100, duration: '3 Hours' }
   $('content').innerHTML = `<div class="card stack" style="max-width:900px"><h2>Define the examination structure</h2>
   <div class="note">${s.template?.status === 'none' ? 'No template was uploaded.' : 'The template structure is not confirmed yet. You can confirm detected rows in the Template step instead.'} Describe the pattern below and create the slots explicitly.</div>
-  <div class="grid g3"><label>Number of modules<input type=number min=1 value=${b.modules} onchange="s._builder.modules=+this.value;renderBuilder()"></label><label>Full questions per module<input type=number min=1 value=${b.perModule} onchange="s._builder.perModule=+this.value;renderBuilder()"></label><label>Default subquestion marks<input value="${esc(b.parts)}" onchange="s._builder.parts=this.value;renderBuilder()"></label>
+  <div class="grid g3"><label>Number of modules<input type=number min=1 value=${b.modules} onchange="s._builder.modules=+this.value;moduleWizard()"></label><label>Full questions per module<input type=number min=1 value=${b.perModule} onchange="s._builder.perModule=+this.value;moduleWizard()"></label><label>Default subquestion marks<input value="${esc(b.parts)}" onchange="s._builder.parts=this.value;moduleWizard()"></label>
   <label>Choice pattern<select onchange="s._builder.rule=this.value">${[['per_module', 'One question from each module'], ['any_n', 'Answer any N'], ['all', 'All compulsory']].map(([v, t]) => `<option value=${v} ${b.rule === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label><label>Maximum marks<input type=number value=${b.max} onchange="s._builder.max=+this.value"></label><label>Duration<input value="${esc(b.duration)}" onchange="s._builder.duration=this.value"></label></div>
   <table class=tbl><tr><th>Module</th><th>Question</th><th>Subquestion marks</th></tr>${Array.from({ length: b.modules }, (_, m) => Array.from({ length: b.perModule }, (_, k) => { const q = m * b.perModule + k + 1; const key = 'Q' + q; return `<tr><td>${m + 1}</td><td>Q${q}</td><td><input value="${esc(b[key] || b.parts)}" onchange="s._builder['${key}']=this.value"></td></tr>` }).join('')).join('')}</table>
   <div class=row>${btn('Create structure', 'buildStructure()', 'check', 'blue')}</div></div>`
@@ -397,11 +401,16 @@ async function buildStructure() {
 /* ------------------------------------------------------------- saving */
 let pending = new Set()
 function dirty(keys) { keys.forEach(k => pending.add(k)); clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 700) }
-async function saveNow() {
+let saving = Promise.resolve()
+function saveNow() {
+  saving=saving.then(writePending)
+  return saving
+}
+async function writePending() {
   clearTimeout(saveTimer)
   if (!s || !pending.size) return
   const keys = [...pending]; pending.clear()
-  const body = {}
+  const body = {active_set:s.active_set||'A'}
   for (const k of keys) body[k] = k === 'statements' ? s.catalog.statements : k === 'matrix' ? s._matrix : s[k]
   try {
     const r = await api('/api/p/' + s.id, body, 'PUT')
@@ -410,7 +419,7 @@ async function saveNow() {
     if (r.analysis) s.analysis = r.analysis
   } catch (e) { keys.forEach(k => pending.add(k)); toast('Save failed: ' + e.message) }
 }
-async function flush() { if (pending.size) await saveNow() }
+async function flush() { await saving; if (pending.size) await saveNow() }
 function mergeRows(rows) {
   if (rows.length !== s.rows.length) { s.rows = rows; return }
   rows.forEach((r, i) => { if ((r.rev || 0) > (s.rows[i].rev || 0)) s.rows[i] = r; else { s.rows[i].po = r.po; s.rows[i].group = r.group; s.rows[i].option = r.option } })
@@ -426,24 +435,25 @@ function languageButton() {
   return btn(label, 'languageDialog()', 'languages', '', 'title="Question paper language"')
 }
 function translation(item, field) {
-  const entry = item.translations?.[languageCode()]
+  const entry = item[translationKey(field)]?.[languageCode()]
   return entry?.source === item[field] ? entry : null
 }
 function paperText(item, field, english) {
   const code = languageCode()
-  if (view !== 0 || code === 'en' || !item[field]?.trim()) return english
+  if ((view !== 0 && !(view===1 && s.paper.translate_key)) || code === 'en' || !item[field]?.trim()) return english
   const text = translation(item, field)?.text.trim()
   const line = text ? `<div lang="${code}" style="white-space:pre-wrap;font-family:'Nirmala UI',sans-serif;line-height:1.5">${esc(text)}</div>` : '<div class=pending>[Translation pending]</div>'
   return line + (s.paper.language.endsWith('-en') ? english : '')
 }
 function languageItems() {
-  return [[s.paper, 'instructions', 'Instructions'], ...s.rows.map(r => [r, 'question', r.label])]
+  return [[s.paper, 'instructions', 'Instructions'], ...s.rows.flatMap((r,i)=>[[r,'question',r.label],...(r.section && r.section!==s.rows[i-1]?.section?[[r,'section',r.label+' section']]:[]),...(r.prompt_title && r.group!==s.rows[i-1]?.group?[[r,'prompt_title',r.label+' heading']]:[]),...(s.paper.translate_key?(r.steps||[]).map((x,j)=>[x,'answer',r.label+' step '+(j+1)]):[])])]
     .filter(([item, field]) => item[field]?.trim())
 }
+function translationKey(field) { return ['section','prompt_title'].includes(field)?'translations_'+field:'translations' }
 function setTranslation(i, text, reviewed) {
   const [item, field] = languageItems()[i]
-  item.translations ??= {}
-  item.translations[languageCode()] = {source: item[field], text, reviewed}
+  item[translationKey(field)] ??= {}
+  item[translationKey(field)][languageCode()] = {source: item[field], text, reviewed}
   dirty([item === s.paper ? 'paper' : 'rows'])
   drawPreview()
 }
@@ -453,7 +463,8 @@ function languageDialog() {
   const items = languageItems()
   modal(`<div class=stack><div class="row between"><h2>Question paper language</h2>${btn('Done','closeModal();renderProject()','check','blue')}</div>
     <select id=paperLanguage onchange="s.paper.language=this.value;dirty(['paper']);view=0;languageDialog();drawPreview()">${Object.entries(options).map(([k,v])=>`<option value="${k}" ${mode===k?'selected':''}>${v}</option>`).join('')}</select>
-    <small>Generate or enter questions in English first. Return here to translate the paper. Faculty documents stay in English.</small>
+    <small>Choose a single language for a separate export, or a paired language for bilingual output.</small>
+    ${code==='en'?'':`<label><input type=checkbox ${s.paper.translate_key?'checked':''} onchange="s.paper.translate_key=this.checked;dirty(['paper']);languageDialog()"> Translate answer key too</label><label>Subject terms · one English = translation per line<textarea onchange="(s.paper.glossary??={})['${code}']=this.value;dirty(['paper'])">${esc(s.paper.glossary?.[code])}</textarea></label>`}
     ${code === 'en' ? '' : `<div class="note warn">Check every translation for meaning, numbers and formulas before marking it reviewed. Local AI can make mistakes.</div>
     ${items.length ? btn('Translate missing text', 'translateMissing(this)', 'languages') : '<p>No text to translate yet.</p>'}
     <small id=translationProgress></small>
@@ -475,7 +486,7 @@ async function translateMissing(button) {
     $('translationProgress').textContent = `Translating ${i+1} of ${items.length}…`
     $('error'+i).textContent = ''
     try {
-      const result = await api('/api/translate', {source:item[field], code})
+      const result = await api('/api/translate', {source:item[field], code, glossary:s.paper.glossary?.[code]||''})
       if (!button.isConnected) return
       if (!input.value.trim()) {
         input.value = result.text
@@ -502,6 +513,11 @@ async function generate(mode, rows, answerOnly = false) {
   const a = audit()
   if (mode === 'all' && a.issues.length && !confirm('The mark structure has issues:\n' + a.issues.join('\n') + '\n\nGenerate anyway?')) return
   await flush()
+  if (mode==='all') {
+    const pre = await api(projectPath('generation/preflight'))
+    if (!pre.passages) return toast('No indexed textbook passages. Check Documents.')
+    if (pre.weak.length && !confirm('Missing or weak coverage for '+pre.weak.join(', ')+'. Continue?')) return
+  }
   try { s.job = await api(`/api/p/${s.id}/generate`, { mode, rows, answer_only: answerOnly }) } catch (e) { return toast(e.message) }
   for (const i of s.job.pending) s.rows[i].status = 'queued'
   renderProject(); watchJob()
@@ -513,6 +529,7 @@ function watchJob() {
     if (route !== 'project' || !s) return
     const r = await api(`/api/p/${s.id}/job`)
     s.job = r.job
+    if ($('workbench')) $('workbench').innerHTML=projectTools()
     const changed = r.rows.filter(x => x.rev > (s.rows[x.i]?.rev || 0)).map(x => x.i)
     if (changed.length) { const rows = await api(`/api/p/${s.id}/rows?idx=` + changed.join(',')); for (const k in rows) if (s.rows[k] && (rows[k].rev || 0) > (s.rows[k].rev || 0)) s.rows[k] = rows[k] }
     if (step === 'editor') { const h = document.querySelector('#page > .row.between > .row'); if (h) h.innerHTML = genButtons(); icons(); if (changed.length) { if (changed.includes(cur)) renderLeft(); drawPreview() } }
@@ -551,12 +568,13 @@ function renderLeft() {
   if (tab === 1 || tab === 0) {
     const art = {...s.template?.artwork, panel:L.custom_panel || s.template?.artwork?.panel}
     h = `<div class=stack><label>Student paper layout<select onchange="s.layout.paper_style=this.value;dirty(['layout']);renderLeft();drawPreview()">
-      <option value="exam" ${paperStyle()==='exam'?'selected':''}>Exam sheet · numbered questions</option>
+      <option value="original" ${paperStyle()==='original'?'selected':''}>Original template · artwork and numbering</option>
+      <option value="traditional" ${paperStyle()==='traditional'?'selected':''}>Exam sheet · numbered questions</option>
       <option value="table" ${paperStyle()==='table'?'selected':''}>Table · marks, Bloom level and outcomes</option>
       </select></label>
-      ${paperStyle()==='exam' && art.panel ? `<label><input type=checkbox ${L.use_panel!==false?'checked':''} onchange="s.layout.use_panel=this.checked;dirty(['layout']);drawPreview()"> Original instructions, seat number and signature panel</label>` : ''}
-      ${paperStyle()==='exam' && art.banner ? `<label><input type=checkbox ${L.use_banner!==false?'checked':''} onchange="s.layout.use_banner=this.checked;dirty(['layout']);drawPreview()"> Original barcode and paper code (when the code matches)</label>` : ''}
-      ${h}</div>`
+      ${paperStyle()==='original' && art.panel ? `<label><input type=checkbox ${L.use_panel!==false?'checked':''} onchange="s.layout.use_panel=this.checked;dirty(['layout']);drawPreview()"> Original instructions, seat number and signature panel</label>` : ''}
+      ${paperStyle()==='original' && art.banner ? `<label><input type=checkbox ${L.use_banner!==false?'checked':''} onchange="s.layout.use_banner=this.checked;dirty(['layout']);drawPreview()"> Original barcode and paper code (when the code matches)</label>` : ''}
+      ${layoutOptions()}${h}</div>`
   }
   if (tab === 2) h = questionTab(r)
   if (tab === 3) h = schemeTab(r)
@@ -580,7 +598,7 @@ function questionTab(r) {
    ${r.status === 'failed' ? `<div class="note bad"><b>Generation failed.</b> ${esc(r.error)}</div>` : ''}
    ${(r.issues || []).length && r.status !== 'validated' ? `<div class="note warn">${r.issues.map(esc).join('<br>')}</div>` : ''}
    <label>Syllabus topic<input list=toplist value="${esc(r.topic)}" placeholder="Search topics in module ${esc(r.module)}" onchange="row().topic=this.value;row().manual_topic=true;dirty(['rows'])"><datalist id=toplist>${tops.map(t => `<option value="${esc(t)}">`).join('')}</datalist></label>
-   <div class="grid g4">${field('Marks', r.marks, "setMarks(+this.value)", 'number', 'min=1')}<label>Bloom level${pick([['', '-'], ...['L1', 'L2', 'L3', 'L4', 'L5', 'L6'].map(x => [x, x])], r.bl, "row().bl=this.value;dirty(['rows']);drawPreview()")}</label><label>Difficulty${pick([['', '-'], ['Easy', 'Easy'], ['Medium', 'Medium'], ['Hard', 'Hard']], r.difficulty, "row().difficulty=this.value;row().difficulty_manual=true;dirty(['rows'])")}</label><label>Type${pick(['Theory', 'Numerical', 'Problem / query', 'Case study', 'Derivation', 'Short answer', 'MCQ', 'Dialogue', 'Short note', 'Language exercise'].map(x => [x, x]), r.qtype, "row().qtype=this.value;dirty(['rows'])")}</label></div>
+   <div class="grid g4">${field('Marks', r.marks, "setMarks(+this.value)", 'number', 'min=1')}<label>Bloom level${pick([['', '-'], ...['L1', 'L2', 'L3', 'L4', 'L5', 'L6'].map(x => [x, x])], r.bl, "row().bl=this.value;dirty(['rows']);drawPreview()")}</label><label>Difficulty${pick([['', '-'], ['Easy', 'Easy'], ['Medium', 'Medium'], ['Hard', 'Hard']], r.difficulty, "row().difficulty=this.value;row().difficulty_manual=true;dirty(['rows'])")}</label><label>Type${pick(types.map(x => [x, x]), r.qtype, "row().qtype=this.value;dirty(['rows'])")}</label></div>
    <label>Question</label><div class=rte><div class=tb>${['bold', 'italic', 'underline', 'superscript', 'subscript'].map(c => btn('', `fmt('${c}')`, c, '', `title="${c}"`)).join('')}${btn('', "fmt('insertOrderedList')", 'list-ordered', '', 'title="Numbered list"')}</div><div contenteditable=true id=qed oninput="readQ()" onpaste="paste(event)"></div></div>
    <label>Formula (LaTeX)<input value="${esc(r.formula)}" placeholder="e.g. \\pi_{Sname}(\\sigma_{Rating>7}(SAILOR))" oninput="row().formula=this.value;dirty(['rows']);$('fx').innerHTML=tex(this.value);drawPreview()"></label><div id=fx>${tex(r.formula)}</div>
    <label>Diagram (PNG/JPEG)<input type=file accept="image/png,image/jpeg" onchange="loadFig(this)"></label>${r.image ? `<div class=row><img src="${r.image}" style="max-height:80px;border:1px solid #ddd">${btn('Remove diagram', "row().image='';dirty(['rows']);renderLeft();drawPreview()", 'trash-2')}</div>` : ''}
@@ -645,7 +663,9 @@ async function suggestCo() {
 /* ------------------------------------------------------------ preview */
 function vars() { const L = s.layout; return `--pf:'${(L.font_family || 'Times New Roman').replace(/'/g, '')}';--ps:${+L.font_size || 12}pt;--pm:${+L.margin_mm || 15}mm;--pa:${L.align || 'center'}` }
 function paperStyle() {
-  return s.layout.paper_style || (s.template?.artwork?.panel || s.rows.some(r => r.choice_kind) ? 'exam' : 'table')
+  const style=s.layout.paper_style
+  if ((!style || style==='exam') && (s.template?.artwork?.panel || s.layout.custom_panel)) return 'original'
+  return style || (s.rows.some(r => r.choice_kind) ? 'traditional' : 'table')
 }
 function usnCount() {
   return s.layout.show_usn ? Math.max(0, Math.min(20, Math.trunc(+s.layout.usn_boxes || 0))) : 0
@@ -657,14 +677,14 @@ function usnBoxes() {
 function examHeader() {
   const p = s.paper, art = s.template?.artwork || {}
   const image = a => a ? `<img style="display:block;width:100%;max-width:none;max-height:none;height:auto;aspect-ratio:${a.width}/${a.height}" src="${esc(a.src)}">` : ''
-  const banner = art.banner && art.code === p.code && s.layout.use_banner !== false
-  const version = art.version && languageCode() === 'en' ? '<div class=hd><b>ENGLISH VERSION</b></div>' : ''
+  const banner = paperStyle()==='original' && art.banner && art.code === p.code && s.layout.use_banner !== false
+  const version = p.version_label ? '<div class=hd><b>'+esc(p.version_label)+'</b></div>' : art.version && languageCode() === 'en' ? '<div class=hd><b>ENGLISH VERSION</b></div>' : ''
   return `<div class=hd>${banner ? image(art.banner) : esc(p.code)}
     ${s.layout.logo ? `<img src="${esc(s.layout.logo)}">` : ''}
-    ${[p.university,p.heading,p.subject].filter(Boolean).map(t=>`<div><b>${esc(t)}</b></div>`).join('')}</div>
-    ${usnCount() ? `<div class=usnrow>${usnBoxes()}</div>` : ''}
+    ${[p.university,p.college,p.heading,p.subject,p.date,s.other_sets?'Set '+s.active_set:''].filter(Boolean).map(t=>`<div><b>${esc(t)}</b></div>`).join('')}</div>
+    ${extraIdentity()}${usnCount() ? `<div class=usnrow>${usnBoxes()}</div>` : ''}
     <div class=tm><b>${p.duration ? 'Time: '+esc(p.duration) : ''}</b><b>Total Marks: ${esc(p.max_marks)}</b></div>
-    ${s.layout.use_panel !== false ? image(s.layout.custom_panel || art.panel) : ''}
+    ${s.layout.use_panel !== false && paperStyle()==='original' ? image(s.layout.custom_panel || art.panel) : ''}
     ${p.instructions ? `<div class=ins>${paperText(p,'instructions',esc(p.instructions))}</div>` : ''}${version}`
 }
 function examBlocks() {
@@ -672,23 +692,23 @@ function examBlocks() {
   const code = languageCode()
   return s.rows.map((r,i) => {
     const prev = s.rows[i-1], first = prev?.q !== r.q, newGroup = prev?.group !== r.group
-    const title = newGroup && code === 'en' ? r.prompt_title : ''
+    const title = newGroup && r.prompt_title ? paperText(r,'prompt_title',esc(r.prompt_title)) : ''
     const choice = newGroup && r.choice_kind === 'any' ? choiceHeading(r) : ''
-    const label = [title,choice].filter(Boolean).map(esc).join(' · ')
+    const label = [title,choice].filter(Boolean).join(' · ')
     const or = {gu:'અથવા',hi:'अथवा'}[code]
     const separator = r.after_or ? `<div style="text-align:center;font-weight:bold">${or ? or + (s.paper.language.endsWith('-en')?' / OR':'') : 'OR'}</div>` : ''
-    const q = first ? 'Q-'+esc(r.q)+'.' : ''
+    const q = first ? esc(s.layout.prefix??'Q-')+esc(r.q)+'.' : ''
     const sub = r.part ? esc(r.part)+')' : ''
-    const line = (num,part,body,marks) => `<div class=examline><b>${num}</b><span>${part}</span><div>${body}</div><b>${marks}</b></div>`
-    return `<div class="examitem q ${i === cur ? 'cur' : ''}" data-i="${i}">${separator}${label ? line(q,'','<b>'+label+'</b>',totals.get(r.group) ?? '') : ''}${line(label?'':q,sub,qtext(r),r.prompt_title && code === 'en' || r.choice_kind === 'any' ? '' : r.marks)}</div>`
+    const line = (num,part,body,marks) => `<div class=examline style="line-height:${+s.layout.spacing||1.19}"><b>${num}</b><span>${part}</span><div>${body}</div><b>${marks}</b></div>`
+    return `<div class="examitem q ${i === cur ? 'cur' : ''}" data-i="${i}">${r.section&&r.section!==prev?.section?'<center><b>'+paperText(r,'section',esc(r.section))+'</b></center>':''}${separator}${label ? line(q,'','<b>'+label+'</b>',totals.get(r.group) ?? '') : ''}${line(label?'':q,sub,qtext(r),r.prompt_title || r.choice_kind === 'any' ? '' : r.marks)}</div>`
   })
 }
 function header() {
-  if (view === 0 && paperStyle() === 'exam') return examHeader()
+  if (view === 0 && paperStyle() !== 'table') return examHeader()
   const P = s.paper, L = s.layout
   const usn = usnBoxes() || '<span></span>'
-  return `<div class=hd>${L.logo ? `<img src="${L.logo}">` : ''}</div><div class=usnrow>${usn}<b>${esc(P.code)}</b></div>
-  <div class=hd>${P.university ? `<div class=h1>${esc(P.university)}</div>` : ''}${P.heading ? `<div class=h1>${esc(P.heading)}</div>` : ''}${P.subject ? `<div class=h2>${esc(P.subject)}</div>` : ''}${P.semester && !(P.heading || '').toLowerCase().includes((P.semester || '').toLowerCase()) ? `<div>${esc(P.semester)}</div>` : ''}</div>
+  return `<div class=hd>${L.logo ? `<img src="${L.logo}">` : ''}</div>${s.other_sets?'<b>Set '+esc(s.active_set)+'</b>':''}${extraIdentity()}<div class=usnrow>${usn}<b>${esc(P.code)}</b></div>
+  <div class=hd>${P.college?'<div>'+esc(P.college)+'</div>':''}${P.university ? `<div class=h1>${esc(P.university)}</div>` : ''}${P.heading ? `<div class=h1>${esc(P.heading)}</div>` : ''}${P.subject ? `<div class=h2>${esc(P.subject)}</div>` : ''}${P.semester && !(P.heading || '').toLowerCase().includes((P.semester || '').toLowerCase()) ? `<div>${esc(P.semester)}</div>` : ''}</div>
   <div class=tm><b>Time: ${esc(P.duration)}</b><b>Max. Marks: ${esc(P.max_marks ?? '')}</b></div>${P.instructions ? `<div class=ins>Note: ${paperText(P,'instructions',esc(P.instructions))}</div>` : ''}`
 }
 function qtext(r) {
@@ -702,20 +722,20 @@ function choiceHeading(r) {
   if (size <= 1 || !['any','set'].includes(r.choice_kind)) return ''
   const sets = r.choice_kind === 'set' && [...groups().get(r.group).values()].some(xs => xs.length > 1)
   const en = `Answer ${n} of ${size} ${sets ? 'complete sets' : 'questions'}`
-  const code = view === 0 ? languageCode() : 'en'
+  const code = view === 0 || (view===1 && s.paper.translate_key) ? languageCode() : 'en'
   if (code === 'en') return en
   const local = code === 'gu' ? `${size} ${sets ? 'સેટ' : 'પ્રશ્નો'}માંથી ${n}ના જવાબ આપો` : `${size} ${sets ? 'सेट' : 'प्रश्नों'} में से ${n} के उत्तर दें`
   return local + (s.paper.language.endsWith('-en') ? ' / ' + en : '')
 }
 function blocks() {
-  if (view === 0 && paperStyle() === 'exam') return examBlocks()
+  if (view === 0 && paperStyle() !== 'table') return examBlocks()
   const v = VKEY[view], C = s.layout.columns || { m: 'M', l: 'L', c: 'C' }
   const out = []
   if (v === 'mapping') {
     const st = s.catalog?.statements || [], m = mappingTable()
     out.push(`<div class=doc-title>COURSE OUTCOMES</div><table class=qt>${st.map(x => `<tr><td style="width:12%"><b>${esc(x.code)}</b></td><td>${esc(x.text)}</td></tr>`).join('')}</table>`)
     if (m) out.push(`<div class=doc-title>CO-PO-PSO MAPPING ${s.approved ? '' : '(NOT APPROVED)'}</div><table class="qt grid"><tr><th>CO</th>${m.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${m.rows.map(r => `<tr><td><b>${esc(r.co)}</b></td>${m.columns.map(c => `<td>${esc(r.values[c] || '-')}</td>`).join('')}</tr>`).join('')}</table>`)
-    out.push(`<div class=doc-title>QUESTION-WISE MAPPING</div><table class=qt><tr><th style="width:14%">Question</th><th style="width:9%">Marks</th><th style="width:9%">Bloom</th><th style="width:16%">CO</th><th>PO / PSO (strength)</th></tr>${s.rows.map((r, i) => `<tr class="q ${i === cur ? 'cur' : ''}" data-i=${i}><td>${esc(r.label)}</td><td class=c>${r.marks}</td><td class=c>${esc(r.bl)}</td><td class=c>${esc(r.co)}</td><td>${esc(r.po_override || (r.po || []).map(x => x.code + '(' + x.strength + ')').join(', '))}</td></tr>`).join('')}</table>`)
+    out.push(`<div class=doc-title>QUESTION-WISE MAPPING</div><table class=qt><tr><th style="width:14%">Question</th><th style="width:9%">Marks</th><th style="width:9%">Bloom</th><th style="width:16%">CO</th><th>PO / PSO (strength)</th></tr>${s.rows.map((r, i) => `<tr class="q ${i === cur ? 'cur' : ''}" data-i=${i}><td>${esc(r.label)}</td>${academicColumns().map(x=>'<td class=c>'+esc(x[2](r))+'</td>').join('')}<td>${esc(r.po_override || (r.po || []).map(x => x.code + '(' + x.strength + ')').join(', '))}</td></tr>`).join('')}</table>`)
     return out
   }
   if (v === 'refs') { s.rows.forEach((r, i) => out.push(`<table class=qt><tr class="q ${i === cur ? 'cur' : ''}" data-i=${i}><td><b>${esc(r.label)}</b> · ${esc(r.topic)}${(r.refs || []).slice(0, 3).map(([a, t]) => `<div class=ref><b>${esc(a)}</b> ${esc(t.slice(0, 700))}</div>`).join('') || '<div class=pending>No sources yet</div>'}</td></tr></table>`)); return out }
@@ -723,20 +743,23 @@ function blocks() {
     s.rows.forEach((r, i) => { const st = r.steps || []; out.push(`<table class=qt><tr class="q ${i === cur ? 'cur' : ''}" data-i=${i}><td colspan=3><b>${esc(r.label)}</b> (${r.marks} marks, ${esc(r.bl)}, ${esc(r.co)}) ${qtext(r)}</td></tr><tr><th style="width:8%">Step</th><th>Expected answer</th><th style="width:10%">Marks</th></tr>${st.map((x, k) => `<tr><td class=c>${k + 1}</td><td>${esc(x.answer)}${x.formula ? tex(x.formula) : ''}</td><td class=c>${x.marks}</td></tr>`).join('') || '<tr><td colspan=3 class=pending>No marking steps yet</td></tr>'}${st.length ? `<tr><td></td><td><b>Total</b></td><td class=c><b>${st.reduce((a, x) => a + (+x.marks || 0), 0)}</b></td></tr>` : ''}</table>`) })
     return out
   }
-  const cols = `<colgroup><col style="width:7%"><col style="width:5%"><col><col style="width:6%"><col style="width:6%"><col style="width:9%"></colgroup>`
-  out.push({ thead: `<tr><th colspan=2>Q.No</th><th>${v === 'key' ? 'Question and model answer' : ''}</th><th>${esc(C.m)}</th><th>${esc(C.l)}</th><th>${esc(C.c)}</th></tr>`, cols })
+  const cols = `<colgroup><col style="width:7%"><col style="width:5%"><col>${academicColumns().map(()=>'<col style="width:8%">').join('')}</colgroup>`
+  out.push({ thead: `<tr><th colspan=2>Q.No</th><th>${v === 'key' ? 'Question and model answer' : ''}</th>${academicColumns().map(x=>'<th>'+esc(x[1])+'</th>').join('')}</tr>`, cols })
   let pm = null, pq = null
   s.rows.forEach((r, i) => {
     let pre = ''
-    const heading = r.group !== s.rows[i-1]?.group && choiceHeading(r)
-    if (heading) pre += `<tr class=mod><td colspan=6>${esc(r.group)} · ${esc(heading)}</td></tr>`
-    if (!r.choice_kind && r.module && r.module !== pm) pre += `<tr class=mod><td colspan=6>Module - ${esc(r.module)}</td></tr>`
-    else if (r.after_or && (r.choice_kind || r.q !== pq)) {
-      const or = view === 0 && ({gu:'અથવા',hi:'अथवा'})[languageCode()]
-      pre += `<tr class=or><td colspan=6>${or ? or + (s.paper.language.endsWith('-en') ? ' / OR' : '') : 'OR'}</td></tr>`
+    for (const [field,boundary] of [['section','section'],['prompt_title','group']]) {
+      if (r[field] && r[boundary]!==s.rows[i-1]?.[boundary]) pre += `<tr class=mod><td colspan=${3+academicColumns().length}>${paperText(r,field,esc(r[field]))}</td></tr>`
     }
-    const ans = v === 'key' ? (r.steps || []).map((x, k) => `<div class=step>${k + 1}. ${esc(x.answer)} ${x.formula ? tex(x.formula) : ''} <b>[${x.marks}]</b></div>`).join('') || '<div class="step pending">Answer pending</div>' : ''
-    out.push({ tr: pre + `<tr class="q ${i === cur ? 'cur' : ''}" data-i=${i}><td>${r.q !== pq ? 'Q.' + esc(r.q) : ''}</td><td class=c>${r.part ? esc(r.part) + '.' : ''}</td><td>${qtext(r)}${ans}</td><td class=c>${r.marks}</td><td class=c>${esc(r.bl)}</td><td class=c>${esc(r.co)}</td></tr>` })
+    const heading = r.group !== s.rows[i-1]?.group && choiceHeading(r)
+    if (heading) pre += `<tr class=mod><td colspan=${3+academicColumns().length}>${esc(r.group)} · ${esc(heading)}</td></tr>`
+    if (!r.choice_kind && !r.module_inferred && r.module && r.module !== pm) pre += `<tr class=mod><td colspan=${3+academicColumns().length}>Module - ${esc(r.module)}</td></tr>`
+    else if (r.after_or && (r.choice_kind || r.q !== pq)) {
+      const or = (view === 0 || (view===1 && s.paper.translate_key)) && ({gu:'અથવા',hi:'अथवा'})[languageCode()]
+      pre += `<tr class=or><td colspan=${3+academicColumns().length}>${or ? or + (s.paper.language.endsWith('-en') ? ' / OR' : '') : 'OR'}</td></tr>`
+    }
+    const ans = v === 'key' ? (r.steps || []).map((x, k) => `<div class=step>${k + 1}. ${paperText(x,'answer',esc(x.answer))} ${x.formula ? tex(x.formula) : ''} <b>[${x.marks}]</b></div>`).join('') || '<div class="step pending">Answer pending</div>' : ''
+    out.push({ tr: pre + `<tr class="q ${i === cur ? 'cur' : ''}" data-i=${i}><td>${r.q !== pq ? esc(s.layout.prefix??'Q.') + esc(r.q) : ''}</td><td class=c>${r.part ? esc(r.part) + '.' : ''}</td><td>${qtext(r)}${ans}</td>${academicColumns().map(x=>'<td class=c>'+esc(x[2](r))+'</td>').join('')}</tr>` })
     pm = r.module; pq = r.q
   })
   return out
@@ -746,7 +769,7 @@ function paginate() {
   const meas = document.createElement('div'); meas.className = 'paper'; meas.style.cssText = vars() + ';position:absolute;left:-9999px;top:0;visibility:hidden'
   meas.innerHTML = '<div class=inner></div>'; document.body.append(meas)
   const inner = meas.firstChild, limit = inner.clientHeight
-  const tableBlocks = typeof bl[1] === 'object' && bl[0]?.thead
+  const tableBlocks = !!bl[0]?.thead
   const head = view === 0 || view === 1 ? header() + (view === 1 ? '<div class=doc-title>ANSWER KEY - FACULTY ONLY</div>' : '') : header() + `<div class=doc-title>${VIEWS[view].toUpperCase()} - FACULTY ONLY</div>`
   if (tableBlocks) {
     const { thead, cols } = bl.shift()
@@ -765,7 +788,7 @@ function paginate() {
   meas.remove()
   return pages
 }
-function footerText(n, t) { const L = s.layout; return esc(L.footer || '') + (L.page_numbering ? '  ' + esc(L.page_numbering).replace('{n}', n).replace('{total}', t) : '') }
+function footerText(n, t) { const L = s.layout; return esc((n<t && L.continuation ? L.continuation+'  ':'')+(L.footer || '')) + (L.page_numbering ? '  ' + esc(L.page_numbering).replace('{n}', n).replace('{total}', t) : '') }
 let pageEls = []
 function drawPreview(scrollTo) {
   const vp = $('vp'); if (!vp) return
@@ -789,12 +812,12 @@ async function downloadPdf(draft = false) {
   const pages = paginate()
   const html = pages.map((p, i) => `<div class=paper style="${vars()}"><div class=inner>${p}</div><div class=foot>${footerText(i + 1, pages.length)}</div></div>`).join('')
   toast('Rendering PDF...', true)
-  try { saveBlob(await api(`/api/p/${s.id}/export/pdf`, { html, view: VKEY[view], draft }), (s.paper.code || 'paper') + '_' + VKEY[view] + '.pdf'); toast('PDF downloaded.') }
+  try { saveBlob(await api(`/api/p/${s.id}/export/pdf`, { html, view: VKEY[view], draft }), (s.paper.code || 'paper') + (s.other_sets?'_Set'+s.active_set:'') + '_' + (s.paper.language||'en') + '_' + VKEY[view] + '.pdf'); toast('PDF downloaded.') }
   catch (e) { if (/Resolve before export/.test(e.message) && confirm(e.message + '\n\nDownload a DRAFT copy anyway?')) return downloadPdf(true); toast(e.message) }
 }
 async function downloadWord(draft = false) {
   await flush()
-  try { saveBlob(await api(`/api/p/${s.id}/export/docx?view=${VKEY[view]}&draft=${draft}`), (s.paper.code || 'paper') + '_' + VKEY[view] + '.docx'); toast('Word document downloaded.') }
+  try { saveBlob(await api(`/api/p/${s.id}/export/docx?view=${VKEY[view]}&draft=${draft}`), (s.paper.code || 'paper') + (s.other_sets?'_Set'+s.active_set:'') + '_' + (s.paper.language||'en') + '_' + VKEY[view] + '.docx'); toast('Word document downloaded.') }
   catch (e) { if (/Resolve before export/.test(e.message) && confirm(e.message + '\n\nDownload a DRAFT copy anyway?')) return downloadWord(true); toast(e.message) }
 }
 window.addEventListener('resize', () => { if (step === 'editor' && fit) drawPreview() })

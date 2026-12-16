@@ -225,11 +225,15 @@ def process_project(id):
         with db() as c:
             c.execute('delete from chunks where id=?', (id,))
             for f in sorted(folder.glob('source*')):
+                chapter = ''
                 orig = next((x['original'] for x in s['files'] if x['name'] == f.name), f.name)
                 for j, t in enumerate(text_pages(f)):
+                    heading = re.search(r'(?im)^\s*((?:chapter|unit|module)\s+[\dIVX]+\b[^\n]{0,80})', t[:500])
+                    if heading:
+                        chapter = heading[1].strip()
                     words = t.split()
                     for k in range(0, len(words), 185):
-                        c.execute('insert into chunks values(?,?,?)', (id, f'{orig} - page {j + 1}', ' '.join(words[k:k + 220])))
+                        c.execute('insert into chunks values(?,?,?)', (id, f'{orig} - page {j + 1}' + (' · ' + chapter if chapter else ''), ' '.join(words[k:k + 220])))
                         n += 1
         with edit(id) as s:
             s['chunks'] = n
@@ -354,6 +358,8 @@ EDITABLE = {'title', 'paper', 'layout', 'pattern', 'attempts', 'mods', 'approved
 @app.put('/api/p/{id}')
 def update(id: str, body: dict = Body(...)):
     with edit(id) as s:
+        if body.get('active_set','A') != s.get('active_set','A'):
+            raise ValueError('The active set changed. Reopen this paper before editing.')
         if 'paper' in body:
             languages.target(body['paper'])
         for k in EDITABLE & body.keys():
@@ -393,6 +399,15 @@ def update(id: str, body: dict = Body(...)):
         for r in s.get('rows', []):
             codes = [c.strip() for c in (r.get('co') or '').split(',') if c.strip()]
             r['po'] = coengine.links_for(s.get('catalog', {}), codes, s.get('approved'))
+        for other in s.get('other_sets',{}).values():
+            if len(other)!=len(s['rows']):
+                raise ValueError('Set sizes differ. Keep the shared structure unchanged.')
+            for src,dest in zip(s['rows'],other):
+                for key in ('marks','topic','module','bl','difficulty','qtype','group','option','co','po'):
+                    if key in src and src[key]!=dest.get(key):
+                        dest[key]=src[key]
+                        if dest.get('question'):
+                            dest.update(status='review',issues=['Shared pattern changed. Verify this draft and its answer.'])
         s['updated'] = time.strftime('%Y-%m-%d %H:%M:%S')
     return dict(ok=True, rows=s.get('rows', []), attempts=s.get('attempts', {}), analysis=s.get('analysis'), catalog=s.get('catalog'))
 
@@ -617,6 +632,10 @@ def template_confirm(id: str, body: dict = Body(...)):
         missing = [m for m in mods if m not in s.get('mods', {})]
         if missing:
             raise ValueError('Rows use module(s) %s that are not in the syllabus. Correct the module column or add the module under Syllabus.' % ', '.join(missing))
+        if s.get('other_sets'):
+            raise ValueError('Create a separate project to replace the shared structure of multiple sets.')
+        for row,it in zip(rows,items):
+            row['qtype']=it.get('qtype') or 'Theory'
         s['rows'] = rows
         if any(it.get('choice_kind') for it in items):
             apply_choices(s, items)
@@ -657,6 +676,8 @@ def assign_difficulty(s):
 
 @app.post('/api/p/{id}/structure')
 def manual_structure(id: str, body: dict = Body(...)):
+    if load(id).get('other_sets'):
+        raise ValueError('Create a new project before replacing a shared set structure.')
     """Faculty-defined structure. spec: [{module, questions:[{q, parts:[{part, marks, bl}]}], or:true}]"""
     spec = body.get('modules') or []
     items = []
@@ -750,13 +771,15 @@ def run_job(id, indices, answer_only):
                 if not r.get('bl'):
                     r['bl'] = 'L2'
                 ctx['avoid'] = [x['question'] for k, x in enumerate(s['rows']) if x.get('question') and k != i]
+                ctx['avoid'].extend(x['question'] for other in s.get('other_sets', {}).values()
+                                    for x in other if x.get('question'))
                 ctx['avoid_module'] = [x['question'] for k, x in enumerate(s['rows']) if x.get('question') and k != i and x['module'] == r['module']]
                 ctx['co_text'] = co_text(s, codes)
                 try:
                     res = generator.generate_slot(r, ctx, answer_only=answer_only, on_stage=stage)
                 except ValueError as first:
                     # Recovery: one more try on the next-best syllabus topic not used elsewhere in the module
-                    if answer_only or r.get('manual_topic'):
+                    if answer_only or r.get('manual_topic') or s.get('other_sets'):
                         raise
                     a = s['analysis'].get(r['module'], {})
                     used = [x.get('topic') for k, x in enumerate(s['rows']) if k != i and x['module'] == r['module']] + [r.get('topic')]
@@ -773,6 +796,7 @@ def run_job(id, indices, answer_only):
                     row = s2['rows'][i]
                     row.update(question=res['question'], steps=res['steps'], refs=res['refs'], topic=res['topic'], status=res['status'], issues=res['issues'],
                                error='', bl=r['bl'], gen=res['meta'], rich='' if not answer_only else row.get('rich', ''))
+                    row.pop('pending_task', None)
                     if not row.get('co'):
                         row['co'] = ', '.join(codes); row['co_suggested'] = True
                     row['po'] = coengine.links_for(s2['catalog'], [c.strip() for c in row['co'].split(',')], s2.get('approved'))
@@ -796,6 +820,11 @@ def run_job(id, indices, answer_only):
         job['log'].append('Job failed: ' + str(e)[:300])
         log.error(traceback.format_exc())
     finally:
+        with edit(id) as state:
+            for r in state['rows']:
+                if r.get('pending_task') and r['status'] in ('queued','retrieving','generating'):
+                    r.update(status='review' if r.get('question') else 'pending', rev=r.get('rev',0)+1)
+        job['pending'] = []
         job['running'] = False
         job['current'] = None
         job['finished'] = time.strftime('%H:%M:%S')
@@ -814,9 +843,12 @@ def generate(id: str, body: dict = Body(default={})):
     answer_only = bool(body.get('answer_only'))
     rows = s['rows']
     if mode == 'all':
-        idx = [i for i, r in enumerate(rows) if not r.get('question') and not r.get('figure')]
+        idx = [i for i, r in enumerate(rows) if not r.get('question') and not r.get('figure') and r.get('pending_task')!='answer']
     elif mode == 'failed':
         idx = [i for i, r in enumerate(rows) if r.get('status') == 'failed' and not r.get('figure')]
+        if idx:
+            answer_only=rows[idx[0]].get('pending_task')=='answer'
+            idx=[i for i in idx if (rows[i].get('pending_task')=='answer')==answer_only]
     else:
         idx = [int(i) for i in body.get('rows', [])]
         for i in idx:
@@ -839,10 +871,11 @@ def generate(id: str, body: dict = Body(default={})):
         if any(not s['rows'][i].get('topic') and not s['rows'][i].get('module') for i in idx):
             raise ValueError('No usable syllabus topics found. Add topics in Syllabus or enter a topic for each question.')
         for i in idx:
+            s['rows'][i]['pending_task'] = 'answer' if answer_only else 'question'
             s['rows'][i]['status'] = 'queued'; s['rows'][i]['error'] = ''
             s['rows'][i]['rev'] = s['rows'][i].get('rev', 0) + 1
     JOBS[id] = dict(running=True, total=len(idx), done=0, failed=0, pending=list(idx), current=None, stage='', log=[f'Model {st["model"]}'],
-                    started=time.strftime('%H:%M:%S'), mode=mode, model=st['model'])
+                    started=time.strftime('%H:%M:%S'), started_at=time.time(), mode=mode, model=st['model'])
     threading.Thread(target=run_job, args=(id, idx, answer_only), daemon=True).start()
     return JOBS[id]
 
@@ -881,7 +914,7 @@ def audit(id: str):
 
 @app.post('/api/translate')
 def translate_text(body: dict = Body(...)):
-    return {'text': languages.translate(body.get('source'), body.get('code'))}
+    return {'text': languages.translate(body.get('source'), body.get('code'), body.get('glossary',''))}
 
 
 def export_problems(s, view):
@@ -892,15 +925,22 @@ def export_problems(s, view):
         return probs
     paper = s.get('paper', {})
     code = languages.target(paper)
-    if view == 'paper' and code:
+    if (view == 'paper' or view=='key' and paper.get('translate_key')) and code:
         items = [(paper, 'instructions', 'Instructions')]
         items.extend((r, 'question', r['label']) for r in s['rows'])
+        for i,r in enumerate(s['rows']):
+            prev=s['rows'][i-1] if i else {}
+            for field,group in [('section','section'),('prompt_title','group')]:
+                if r.get(group)!=prev.get(group):
+                    items.append((r,field,r['label']+' heading'))
+            if view=='key':
+                items.extend((x,'answer',r['label']+' answer') for x in r.get('steps',[]))
         for item, field, label in items:
             if not (item.get(field) or '').strip():
                 continue
             if not languages.current(item, field, code):
                 probs.append(f'{label}: translation missing or out of date.')
-            elif not item['translations'][code].get('reviewed'):
+            elif not languages.entry_for(item,field,code).get('reviewed'):
                 probs.append(f'{label}: review the translation.')
     probs += [i['text'] for i in markcalc.audit(s)['issues'] if i['level'] == 'error']
     for r in s['rows']:
@@ -944,8 +984,21 @@ def export_pdf(id: str, body: dict = Body(...)):
                f'<body class=printing>{html}</body></html>')
         src = tmpdir / 'paper.html'; src.write_text(doc, 'utf8')
         out = tmpdir / 'paper.pdf'
-        subprocess.run([exe, '--headless=new', '--disable-gpu', '--no-pdf-header-footer', '--user-data-dir=' + str(tmpdir / 'profile'),
-                        '--print-to-pdf=' + str(out), src.as_uri()], capture_output=True, timeout=90)
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            subprocess.run([exe, '--headless=new', '--disable-gpu', '--no-pdf-header-footer', '--user-data-dir=' + str(tmpdir / 'profile'),
+                            '--print-to-pdf=' + str(out), src.as_uri()], capture_output=True, timeout=90)
+        else:
+            with sync_playwright() as driver:
+                instance = driver.chromium.launch(executable_path=str(exe), headless=True)
+                try:
+                    page = instance.new_page(java_script_enabled=False)
+                    page.goto(src.as_uri(), wait_until='load')
+                    page.evaluate('document.fonts.ready.then(() => true)')
+                    page.pdf(path=str(out), format='A4', print_background=True, prefer_css_page_size=True)
+                finally:
+                    instance.close()
         if not out.exists():
             raise ValueError('The browser did not produce a PDF.')
         data = out.read_bytes()
@@ -967,6 +1020,9 @@ def export_docx(id: str, view: str = 'paper', draft: bool = False):
     return Response(data, media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
                     headers={'Content-Disposition': f'attachment; filename="{name}"'})
 
+
+import studio_v2
+studio_v2.register(app, sys.modules[__name__])
 
 if __name__ == '__main__':
     threading.Thread(target=llm.test_inference, daemon=True).start()

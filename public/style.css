@@ -113,3 +113,10 @@ table{width:100%;border-collapse:collapse;font-size:12px}
 .paper .ref{font-size:.85em;margin:3px 0 6px}
 @media(max-width:1250px){body{--rail:60px}aside span,aside small{display:none}.workspace{grid-template-columns:1fr;height:auto}.pane{height:80vh}.tpl{grid-template-columns:1fr}}
 @media print{aside,header,#toast{display:none}}
+#workbench .row{flex-wrap:wrap;gap:6px}
+#blueprint th{position:sticky;top:0;background:#f4f7fc;z-index:1}
+#blueprint .tbl td{padding:4px}
+#blueprint .tbl button{padding:5px 8px}
+#blueprint .tbl input[type=checkbox]{width:18px}
+#blueprint .tbl td:last-child{min-width:115px}
+#checks{color:#314571;font-weight:600}
