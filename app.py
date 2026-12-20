@@ -84,7 +84,10 @@ def edit(id):
 async def guard(r: Request, call_next):
     host = r.headers.get('host', '')
     origin = r.headers.get('origin')
-    if host not in ALLOWED or (origin and origin != 'http://' + host):
+    hostname = host.split(':', 1)[0].lower()
+    tunnel_host = hostname.endswith('.trycloudflare.com')
+    allowed_origin = not origin or origin in {'http://' + host, 'https://' + host}
+    if (host not in ALLOWED and not tunnel_host) or not allowed_origin:
         return Response('Forbidden host', status_code=403)
     try:
         return await call_next(r)
