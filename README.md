@@ -311,8 +311,6 @@ Invoke-RestMethod "$qhBase/p/$projectId/audit/final"
 | [studio_v2.py](studio_v2.py), [studio_v3.py](studio_v3.py), [academic.py](academic.py) | Extended studio workflows and academic analysis |
 | [wordexport.py](wordexport.py), [public/studio.js](public/studio.js) | Editable Word output and browser preview |
 
-See the [2.0 notes](QUESTION_HIVE_2.md), [3.0 notes](QUESTION_HIVE_3.md) and [academic generation guide](QUESTION_HIVE_4.md) for additional details.
-
 ## Verification
 
 From the project directory after setup, run the automated suite against an isolated data folder.
